@@ -35,7 +35,7 @@
     <button class="icon-btn" id="searchBtn" aria-label="搜索">
       <svg viewBox="0 0 24 24" width="20" height="20"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="M16.5 16.5 21 21" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     </button>
-    <button class="icon-btn" id="updateBtn" aria-label="检查更新" title="检查更新">
+    <button class="icon-btn" id="refreshBtn" aria-label="刷新页面" title="刷新页面">
       <svg viewBox="0 0 24 24" width="20" height="20"><path d="M20 11a8 8 0 1 0-2.3 5.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M20 4v7h-7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </button>
   </div>
@@ -226,6 +226,21 @@
   <span class="ub-text">发现新版本，刷新即可使用</span>
   <button class="ub-btn" id="ubRefresh">立即刷新</button>
   <button class="ub-close" id="ubClose" aria-label="稍后">×</button>
+</div>
+
+<div class="dlg-mask" id="verDialog" hidden>
+  <div class="dlg-card" role="dialog" aria-label="版本与更新">
+    <div class="dlg-head">版本与更新<button class="dlg-x" id="verDlgClose" aria-label="关闭">×</button></div>
+    <div class="dlg-body">
+      <div class="ver-line"><span>当前版本</span><b id="verDlgCurrent">读取中…</b></div>
+      <div class="ver-line"><span>最新版本</span><b id="verDlgLatest">点击检查</b></div>
+      <div class="ver-note" id="verDlgNote">检查更新会从 GitHub 拉取最新文件，成功后自动刷新页面。</div>
+    </div>
+    <div class="dlg-actions">
+      <button class="btn ghost" id="verDlgCancel">关闭</button>
+      <button class="btn primary" id="verDlgCheck">检查更新</button>
+    </div>
+  </div>
 </div>
 
 <div class="season-notify" id="seasonNotify" hidden>

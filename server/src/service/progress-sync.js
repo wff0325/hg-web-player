@@ -1,15 +1,22 @@
 'use strict';
 /**
- * 跨设备观看进度同步（按「同步码」分组）。
+ * 跨设备数据同步（按「同步码」分组，kind 区分数据类型）。
  *
- * 设计：
- *  - 用户在「我的 → 多设备同步」里设一个同步码，手机/平板/电脑填同一个码，
- *    进度就能互相同步；没有账号体系，同步码本身就是分组标识。
- *  - 落盘 server/config/progress-sync.json，进程内单例（和 keystore 一样全量重写），
- *    结构：{ codes: { [code]: { [seriesId]: progressRecord } } }
- *  - 合并按 ts（毫秒）取新：哪台设备最近看过，就以哪台为准。
- *  - 容量上限：每个码最多 MAX_ITEMS 条、全局最多 MAX_CODES 个码，
- *    超限时按最后更新时间淘汰最旧的，避免文件无限增长。
+ * 三类数据：
+ *  - history：观看进度 {seriesId: {id,title,cover,eps,index,vid,t,ts}}
+ *  - favs：收藏     {seriesId: {id,title,cover,eps,ts}}
+ *  - resv：预约     {seriesId: {..., at, nextId, nextTitle, online}}
+ *
+ * 用户在「我的 → 多设备同步」设一个同步码，手机/平板/电脑填同一个码，
+ * 三类数据就能互相同步；没有账号体系，同步码本身就是分组标识。
+ *
+ * 落盘 server/config/progress-sync.json，进程内单例（和 keystore 一样全量重写）。
+ * 存储结构：{codes: {[code]: {history:{}, favs:{}, resv:{}}}}
+ * 兼容旧版：旧文件里 codes[code] 直接是 records map（无 history/favs/resv 键），
+ *           加载时自动包成 {history: 旧数据, favs:{}, resv:{}}。
+ *
+ * 合并按 ts（毫秒，预约用 at 兜底）取新：哪台设备最近操作，就以哪台为准。
+ * 容量上限：每个桶最多 MAX_ITEMS 条、全局最多 MAX_CODES 个码，超限按最后活动淘汰。
  */
 
 const fs = require('fs');
@@ -18,14 +25,15 @@ const Json = require('../util/json');
 const Log = require('../util/log');
 
 const STORE_FILE = path.join('server', 'config', 'progress-sync.json');
-const MAX_ITEMS = 500;      // 每个同步码最多保存的剧数
+const MAX_ITEMS = 500;      // 每个桶最多保存的条数
 const MAX_CODES = 200;      // 全局最多同步码数
+const KINDS = ['history', 'favs', 'resv'];
 const CODE_RE = /^[A-Za-z0-9_-]{4,32}$/;  // 同步码字符集，防止路径/注入问题
 
 class ProgressSync {
   constructor(file = STORE_FILE) {
     this.file = file;
-    this.codes = new Map();   // code -> Map(seriesId -> record)
+    this.codes = new Map();   // code -> {history:Map, favs:Map, resv:Map}
     this.touched = new Map(); // code -> 最后活动时间（毫秒），用于淘汰
     this.load();
   }
@@ -38,19 +46,35 @@ class ProgressSync {
       if (codes === null) return;
       for (const code of Object.keys(codes)) {
         if (!CODE_RE.test(code)) continue;
-        const bucket = new Map();
-        const rows = Json.optObj(codes[code]);
-        if (rows !== null) {
-          for (const sid of Object.keys(rows)) {
-            const r = Json.optObj(rows[sid]);
-            if (r !== null) bucket.set(sid, r);
+        const val = Json.optObj(codes[code]);
+        if (val === null) continue;
+        const buckets = {};
+        // 旧格式：codes[code] 直接是 seriesId -> record，没有 kind 键
+        const legacy = !KINDS.some((k) => Object.prototype.hasOwnProperty.call(val, k));
+        for (const kind of KINDS) {
+          const bucket = new Map();
+          const src = legacy ? (kind === 'history' ? val : {}) : Json.optObj(val[kind]);
+          if (src !== null) {
+            for (const sid of Object.keys(src)) {
+              if (!/^\d{1,30}$/.test(sid)) continue;   // 跳过 updatedAt 等非 series_id 键
+              const r = Json.optObj(src[sid]);
+              if (r !== null) bucket.set(sid, r);
+            }
+          }
+          buckets[kind] = bucket;
+        }
+        this.codes.set(code, buckets);
+        let last = 0;
+        for (const kind of KINDS) {
+          for (const r of buckets[kind].values()) {
+            const t = Number(r.ts || r.at || 0);
+            if (t > last) last = t;
           }
         }
-        this.codes.set(code, bucket);
-        this.touched.set(code, Number(Json.optStr(rows && rows.updatedAt, '0')) || Date.now());
+        this.touched.set(code, last || Date.now());
       }
     } catch (e) {
-      Log.warn('读取进度同步文件失败，使用空集合: ' + e.message);
+      Log.warn('读取同步文件失败，使用空集合: ' + e.message);
     }
   }
 
@@ -58,53 +82,61 @@ class ProgressSync {
     try {
       fs.mkdirSync(path.dirname(this.file), { recursive: true });
       const codes = {};
-      for (const [code, bucket] of this.codes) {
-        const rows = {};
-        for (const [sid, r] of bucket) rows[sid] = r;
-        rows.updatedAt = String(this.touched.get(code) || Date.now());
-        codes[code] = rows;
+      for (const [code, buckets] of this.codes) {
+        const outer = {};
+        for (const kind of KINDS) {
+          const rows = {};
+          for (const [sid, r] of buckets[kind]) rows[sid] = r;
+          outer[kind] = rows;
+        }
+        outer.updatedAt = String(this.touched.get(code) || Date.now());
+        codes[code] = outer;
       }
       fs.writeFileSync(this.file, Json.stringifyPretty({ codes }), 'utf8');
     } catch (e) {
-      Log.warn('写入进度同步文件失败（仅内存生效）: ' + e.message);
+      Log.warn('写入同步文件失败（仅内存生效）: ' + e.message);
     }
   }
 
-  /** 同步码合法性：4~32 位字母数字下划线连字符。 */
   validCode(code) {
     return CODE_RE.test(String(code || ''));
   }
   static validCode(code) {
     return CODE_RE.test(String(code || ''));
   }
+  static validKind(kind) {
+    return KINDS.indexOf(String(kind || '')) >= 0;
+  }
 
-  /**
-   * 拉取某同步码下的全部进度。
-   * @returns {{ok:boolean, error?:string, items?:object}}
-   */
-  get(code) {
-    if (!ProgressSync.validCode(code)) return { ok: false, error: '同步码格式不正确' };
-    const bucket = this.codes.get(code);
-    if (!bucket) return { ok: true, items: {} };
+  bucketFor(code, kind) {
+    const k = ProgressSync.validKind(kind) ? kind : 'history';
+    let buckets = this.codes.get(code);
+    if (!buckets) {
+      buckets = { history: new Map(), favs: new Map(), resv: new Map() };
+      this.codes.set(code, buckets);
+    }
+    if (!buckets[k]) buckets[k] = new Map();
+    return buckets[k];
+  }
+
+  /** 拉取某码某类的全部数据。 */
+  get(code, kind) {
+    if (!this.validCode(code)) return { ok: false, error: '同步码格式不正确' };
+    const bucket = this.bucketFor(code, kind);
     const items = {};
     for (const [sid, r] of bucket) items[sid] = r;
     return { ok: true, items };
   }
 
   /**
-   * 合并上报：records 是 { [seriesId]: progressRecord }，逐条按 ts 取新。
-   * @returns {{ok:boolean, error?:string, items?:object, changed?:number}}
+   * 合并上报：records 是 { [seriesId]: record }，逐条按 ts/at 取新。
    */
-  merge(code, records) {
-    if (!ProgressSync.validCode(code)) return { ok: false, error: '同步码格式不正确' };
+  merge(code, kind, records) {
+    if (!this.validCode(code)) return { ok: false, error: '同步码格式不正确' };
     if (records === null || typeof records !== 'object' || Array.isArray(records)) {
-      return { ok: false, error: '进度数据格式不正确' };
+      return { ok: false, error: '数据格式不正确' };
     }
-    let bucket = this.codes.get(code);
-    if (!bucket) {
-      bucket = new Map();
-      this.codes.set(code, bucket);
-    }
+    const bucket = this.bucketFor(code, kind);
     let changed = 0;
     for (const sid of Object.keys(records)) {
       if (!/^\d{1,30}$/.test(sid)) continue;          // series_id 必须是数字串
@@ -113,14 +145,15 @@ class ProgressSync {
       const clean = this.clean(r);
       if (clean === null) continue;
       const old = bucket.get(sid);
-      if (!old || Number(clean.ts) > Number(old.ts || 0)) {
+      const oldTs = old ? Number(old.ts || old.at || 0) : 0;
+      if (!old || Number(clean.ts) > oldTs) {
         bucket.set(sid, clean);
         changed++;
       }
     }
-    // 单码容量：按 ts 保留最近 MAX_ITEMS 条
     if (bucket.size > MAX_ITEMS) {
-      const sorted = Array.from(bucket.entries()).sort((a, b) => Number(b[1].ts || 0) - Number(a[1].ts || 0));
+      const sorted = Array.from(bucket.entries())
+        .sort((a, b) => Number(b[1].ts || b[1].at || 0) - Number(a[1].ts || a[1].at || 0));
       const keep = new Map(sorted.slice(0, MAX_ITEMS));
       bucket.clear();
       for (const [k, v] of keep) bucket.set(k, v);
@@ -133,16 +166,20 @@ class ProgressSync {
     return { ok: true, items, changed };
   }
 
-  /** 清空某码下的进度（「我的」页删除同步进度用）。 */
-  clear(code) {
-    if (!ProgressSync.validCode(code)) return { ok: false, error: '同步码格式不正确' };
-    this.codes.delete(code);
-    this.touched.delete(code);
+  /** 清空某码（全部 kind）；传 kind 则只清该类。 */
+  clear(code, kind) {
+    if (!this.validCode(code)) return { ok: false, error: '同步码格式不正确' };
+    if (ProgressSync.validKind(kind)) {
+      const buckets = this.codes.get(code);
+      if (buckets) buckets[kind] = new Map();
+    } else {
+      this.codes.delete(code);
+      this.touched.delete(code);
+    }
     this.save();
     return { ok: true };
   }
 
-  /** 全局码数超限：淘汰最久未活动的最多 20 个。 */
   pruneCodes() {
     if (this.codes.size <= MAX_CODES) return;
     const sorted = Array.from(this.codes.keys())
@@ -154,13 +191,14 @@ class ProgressSync {
     }
   }
 
-  /** 净化单条记录：只保留白名单字段，限制长度。 */
+  /** 净化单条记录：白名单字段 + 长度限制。预约记录额外保留 next* 字段。 */
   clean(r) {
     const sid = String(Json.optStr(r.series_id, '') || Json.optStr(r.id, '')).trim();
     if (!/^\d{1,30}$/.test(sid)) return null;
-    const ts = Number(Json.optStr(r.ts, String(Date.now())));
+    const tRaw = Json.optStr(r.ts, Json.optStr(r.at, String(Date.now())));
+    const ts = Number(tRaw);
     if (!Number.isFinite(ts) || ts <= 0) return null;
-    return {
+    const rec = {
       id: sid,
       title: String(Json.optStr(r.title, '')).slice(0, 120),
       cover: String(Json.optStr(r.cover, '')).slice(0, 500),
@@ -170,9 +208,23 @@ class ProgressSync {
       t: Math.max(0, Math.min(86400, Number(Json.optStr(r.t, '0')) || 0)),
       ts,
     };
+    // 删除标记（墓碑）：取消收藏/预约/历史时上报，让其它设备同步删除
+    if (r.deleted === true) rec.deleted = true;
+    // 预约独有字段
+    if (r.nextId !== undefined) rec.nextId = String(Json.optStr(r.nextId, '')).slice(0, 30);
+    if (r.nextNum !== undefined) rec.nextNum = Math.max(0, Math.min(1000, Number(Json.optStr(r.nextNum, '0')) || 0));
+    if (r.nextTitle !== undefined) rec.nextTitle = String(Json.optStr(r.nextTitle, '')).slice(0, 120);
+    if (r.nextCover !== undefined) rec.nextCover = String(Json.optStr(r.nextCover, '')).slice(0, 500);
+    if (r.base !== undefined) rec.base = String(Json.optStr(r.base, '')).slice(0, 120);
+    if (r.num !== undefined) rec.num = Math.max(0, Math.min(1000, Number(Json.optStr(r.num, '0')) || 0));
+    if (r.kind !== undefined) rec.kind = String(Json.optStr(r.kind, '季')).slice(0, 10);
+    if (r.at !== undefined) rec.at = Math.max(0, Number(Json.optStr(r.at, '0')) || 0);
+    if (r.online !== undefined) rec.online = !!r.online;
+    return rec;
   }
 }
 
 module.exports = new ProgressSync();
 module.exports.ProgressSync = ProgressSync;
 module.exports.CODE_RE = CODE_RE;
+module.exports.KINDS = KINDS;

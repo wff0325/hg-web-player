@@ -886,6 +886,41 @@ html[data-theme="light"] .mh-glow {
 }
 .ms-sync-link.danger { color: #ff6b6b; }
 .ms-sync-link:disabled { opacity: .5; cursor: default; }
+#versionRow .ms-val { margin-left: auto; }
+
+/* 版本与更新弹窗 */
+.dlg-mask {
+  position: fixed; inset: 0; z-index: 200;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; background: rgba(0,0,0,.55);
+}
+.dlg-mask[hidden] { display: none; }
+.dlg-card {
+  width: 100%; max-width: 360px; border-radius: 16px; overflow: hidden;
+  background: var(--card); border: 1px solid var(--line);
+  box-shadow: 0 16px 48px rgba(0,0,0,.35);
+}
+.dlg-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 18px; font-size: 15px; font-weight: 600; color: var(--text);
+  border-bottom: 1px solid var(--line);
+}
+.dlg-x {
+  border: 0; background: none; color: var(--muted);
+  font-size: 22px; line-height: 1; cursor: pointer; padding: 0 2px;
+}
+.dlg-body { padding: 18px; }
+.ver-line {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 9px 0; font-size: 13.5px; color: var(--muted);
+}
+.ver-line + .ver-line { border-top: 1px solid var(--line); }
+.ver-line b { color: var(--text); font-weight: 600; }
+.ver-note { margin-top: 12px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.dlg-actions {
+  display: flex; gap: 10px; padding: 0 18px 18px;
+}
+.dlg-actions .btn { flex: 1; display: flex; align-items: center; justify-content: center; }
 
 /* ---------- 播放器 ---------- */
 .player { position: fixed; inset: 0; z-index: 90; background: #000; }

@@ -74,40 +74,92 @@
     syncPushTimer = setTimeout(send, SYNC_PUSH_GAP - (now - syncPushAt));
   }
 
-  /** 全量上报本机历史（开同步时把本机已有进度一次性并到云端）。 */
+  /** 上报某一类数据（favs/resv 变更时调用，立即上传不节流）。 */
+  function syncPushKind(kind) {
+    const code = syncCode();
+    if (!code) return;
+    let data;
+    try {
+      if (kind === 'favs') data = records.favs();
+      else if (kind === 'resv') data = reservations();
+      else if (kind === 'history') data = records.history();
+      else return;
+    } catch (e) { return; }
+    api('/progress/sync', {}, { method: 'POST', body: { code, kind, records: data } }).catch(() => {});
+  }
+
+  /** 上报删除标记：让其它设备也删掉这条（收藏/预约/历史的取消）。 */
+  function syncPushDelete(kind, id) {
+    const code = syncCode();
+    if (!code || !/^\d+$/.test(String(id))) return;
+    api('/progress/sync', {}, { method: 'POST', body: {
+      code, kind, records: { [id]: { id: String(id), deleted: true, ts: Date.now() } },
+    } }).catch(() => {});
+  }
+
+  /** 全量上报本机三类数据（开同步时把本机已有数据一次性并到云端）。 */
   async function syncPushAll() {
     const code = syncCode();
     if (!code) return false;
-    try {
-      await api('/progress/sync', {}, { method: 'POST', body: { code, records: records.history() } });
-      syncPushAt = Date.now();
-      return true;
-    } catch (e) { return false; }
+    const bundles = [
+      ['history', records.history()],
+      ['favs', records.favs()],
+      ['resv', reservations()],
+    ];
+    let ok = false;
+    for (const [kind, data] of bundles) {
+      try {
+        await api('/progress/sync', {}, { method: 'POST', body: { code, kind, records: data } });
+        ok = true;
+      } catch (e) { /* 单类失败不影响其它 */ }
+    }
+    if (ok) syncPushAt = Date.now();
+    return ok;
   }
 
   /**
-   * 从云端拉取并按 ts 合并到本地 history：远端更新就覆盖本机；
-   * 本机有而云端没有的保留（Next 次上报会补上去）。返回合并进来的条数。
+   * 把某一类云端数据按 ts/at 合并到本地，返回合并进来的条数。
+   * history 取 ts 新的；favs 取 ts 新的；resv 取 at 新的。
    */
-  async function syncPull() {
-    const code = syncCode();
-    if (!code) return 0;
-    let remote;
-    try { remote = await api('/progress/sync', { code }); } catch (e) { return 0; }
-    const items = (remote && remote.items) || {};
-    const hist = records.history();
+  function applyRemote(kind, items) {
+    const map = kind === 'favs' ? records.favs()
+      : kind === 'resv' ? reservations() : records.history();
     let merged = 0;
-    Object.keys(items).forEach((sid) => {
+    Object.keys(items || {}).forEach((sid) => {
       const r = items[sid];
       if (!r || !sid) return;
-      const local = hist[sid];
-      if (!local || Number(r.ts || 0) > Number(local.ts || 0)) {
-        hist[sid] = Object.assign({ id: sid }, r);
+      const local = map[sid];
+      const rt = Number(r.ts || r.at || 0);
+      const lt = local ? Number(local.ts || local.at || 0) : 0;
+      if (!local && r.deleted === true) return;   // 本机本来就没有，无需处理墓碑
+      if (!local || rt > lt) {
+        if (r.deleted === true) delete map[sid];  // 其它设备删了 → 本机也删
+        else map[sid] = Object.assign({ id: sid }, r);
         merged++;
       }
     });
-    if (merged) records.setHistory(hist);
+    if (merged) {
+      if (kind === 'favs') records.setFavs(map);
+      else if (kind === 'resv') {
+        suppressResvSync = true;
+        saveReservations(map);
+        suppressResvSync = false;
+      } else records.setHistory(map);
+    }
     return merged;
+  }
+
+  /** 从云端拉取三类数据并分别合并，返回合并总条数。 */
+  async function syncPull() {
+    const code = syncCode();
+    if (!code) return 0;
+    let total = 0;
+    for (const kind of ['history', 'favs', 'resv']) {
+      let remote;
+      try { remote = await api('/progress/sync', { code, kind }); } catch (e) { continue; }
+      total += applyRemote(kind, (remote && remote.items) || {});
+    }
+    return total;
   }
 
   async function syncClearRemote() {
@@ -866,7 +918,7 @@
         <button class="ms-row" id="resetDeviceBtn">
           <span>更换播放设备</span><span class="ms-arrow">›</span>
         </button>
-        <div class="ms-row static"><span>版本</span><span class="ms-val" id="verVal">—</span></div>
+        <button class="ms-row" id="versionRow"><span>版本与更新</span><span class="ms-val" id="verVal">—</span><span class="ms-arrow">›</span></button>
       </div>`;
     const reserveList = wrap.querySelector('#reserveList');
     const historyList = wrap.querySelector('#historyList');
@@ -922,12 +974,14 @@
     // ---- 多设备同步设置 ----
     bindSyncSettings();
 
-    // 版本号
+    // 版本与更新：点开弹窗（检查更新在弹窗里做）
     const verVal = $('verVal');
     if (verVal) {
       api('/version', {}).then((v) => { verVal.textContent = v.display || v.version || '—'; })
         .catch(() => { verVal.textContent = '—'; });
     }
+    const verRow = $('versionRow');
+    if (verRow) verRow.addEventListener('click', openVersionDialog);
 
     const rd = $('resetDeviceBtn');
     if (rd) {
@@ -998,6 +1052,7 @@
         const box = withProgress ? records.history() : records.favs();
         delete box[r.id];
         if (withProgress) records.setHistory(box); else records.setFavs(box);
+        syncPushDelete(withProgress ? 'history' : 'favs', r.id);   // 删除同步到其它设备
         node.style.opacity = '.4';
         // 删记录时同步清掉这部剧已缓存的分集（先取 vid 列表，再清索引）
         await purgeCache(r.id, r.vid);
@@ -2729,14 +2784,17 @@
     }
   }
 
-  /* ---------------- 预约下一季（本机 localStorage） ----------------
+  /* ---------------- 预约下一季（本机 localStorage + 同步码跨设备） ----------------
      记录：mr.reservations = { [seriesId]: { title, base, num, at, notifiedNum } }
      - title/base/num：当前剧的剧名、去季号基名、当前季号（来自 currentSeason）
-     - notifiedNum：最近一次已提醒的季号，避免重复提醒同一季
-     没有账号体系，预约只在本机生效；换设备不同步。 */
+     - 开启多设备同步后，预约的新增/取消/销账都会同步到同一码的其它设备。 */
   const RES_KEY = 'mr.reservations';
   function reservations() { return store.get(RES_KEY, {}); }
-  function saveReservations(r) { store.set(RES_KEY, r); }
+  let suppressResvSync = false;   // 拉取远端时不回推，避免回环
+  function saveReservations(r) {
+    store.set(RES_KEY, r);
+    if (!suppressResvSync) syncPushKind('resv');   // 预约的任何变更都同步到其它设备
+  }
   async function reserveSeason(seriesId, meta) {
     if (!seriesId) return false;
     const cur = currentSeason(meta);
@@ -2776,6 +2834,7 @@
     if (!all[seriesId]) return false;
     delete all[seriesId];
     saveReservations(all);
+    syncPushDelete('resv', seriesId);   // 取消预约也要让其它设备删掉
     return true;
   }
   function isReserved(seriesId) {
@@ -2800,6 +2859,7 @@
     const title = all[hitKey].nextTitle || all[hitKey].title || '';
     delete all[hitKey];
     saveReservations(all);
+    syncPushDelete('resv', hitKey);   // 销账同步到其它设备
     toast(`《${title}》已开播，预约完成`);
     syncReserveBtn();
     if (home.view === 'mine') renderMine();
@@ -3813,6 +3873,8 @@
     };
     records.setFavs(fav);
     syncFavBtn();
+    if (fav[detail.seriesId]) syncPushKind('favs');            // 收藏：整条上报
+    else syncPushDelete('favs', detail.seriesId);              // 取消收藏：墓碑同步删除
   });
   $('reserveBtn').addEventListener('click', async () => {
     // 已检测到下一季：直接跳过去播第 1 集（和看完最后一集的「看下一季」同一行为）
@@ -3971,11 +4033,14 @@
         if (hash === seen) return;                                 // 已是当前版本
         seen = hash;
         markVersionSeen(hash);                                     // 先记下，避免同一版反复弹
-        const banner = $('updateBanner');
-        if (banner) {
-          const txt = banner.querySelector('.ub-text');
-          if (txt) txt.textContent = '发现新版本（' + (j.display || hash.slice(0, 8)) + '），刷新即可使用';
-          banner.hidden = false;
+        // 发现新版本：弹版本弹窗（显示最新版本号），让用户自己决定何时更新
+        const dlg = $('verDialog');
+        if (dlg && dlg.hidden) {
+          openVersionDialog();
+          const latest = $('verDlgLatest');
+          const note = $('verDlgNote');
+          if (latest) latest.textContent = (j.display || hash.slice(0, 8)) + '（可更新）';
+          if (note) note.textContent = '发现新版本，点「检查更新」从 GitHub 拉取最新文件。';
         }
       } catch (e) { /* 检测失败不影响使用 */ }
     }, 30000);
@@ -3992,35 +4057,11 @@
     };
     $('ubRefresh').addEventListener('click', () => location.reload());
     $('ubClose').addEventListener('click', () => { banner.hidden = true; });
-    // 顶栏「检查更新」按钮：手动触发，后端从 GitHub 拉取最新前端文件并刷新。
-    // 没有后台轮询、没有自动弹窗。
-    const ub = $('updateBtn');
-    if (ub) ub.addEventListener('click', () => {
-      if (typeof window.MR_DO_UPDATE !== 'function') { toast('更新功能不可用'); return; }
-      ub.disabled = true;
-      toast('正在从 GitHub 更新…', 1500);
-      window.MR_DO_UPDATE((ok, info) => {
-        ub.disabled = false;
-        if (ok) {
-          const n = (info && info.files) ? info.files.length : 0;
-          const ver = info && info.display ? String(info.display) : (info && info.version ? String(info.version).slice(0, 8) : '');
-          // 顶栏版本号立即更新，让用户看得到更新结果
-          const vt = $('versionTag');
-          if (vt && ver) vt.textContent = ver;
-          // 手动更新后同步「已确认哈希」，否则刷新回来又被版本轮询判成新版本弹一次
-          if (info && info.version) markVersionSeen(info.version);
-          if (info && info.restarting) {
-            // 后端代码有更新，服务正在自动重启：等它起来再刷新，全程无需手动操作。
-            toast('已更新 ' + n + ' 个文件，服务正在自动重启，请稍候…（版本 ' + ver + '）', 5000);
-            waitForRestart();
-          } else {
-            toast('已更新 ' + n + ' 个文件，正在刷新…（版本 ' + ver + '）', 1800);
-            setTimeout(() => location.reload(), 900);
-          }
-        } else {
-          toast('更新失败：' + (info === 'network' ? '网络错误' : String(info).slice(0, 40)), 3200);
-        }
-      });
+    // 顶栏「刷新」按钮：单纯重载页面（拉最新内容），不做 GitHub 更新。
+    const rb = $('refreshBtn');
+    if (rb) rb.addEventListener('click', () => {
+      rb.disabled = true;
+      location.reload();
     });
     const sb = $('seasonNotify');
     if (sb) {
@@ -4032,9 +4073,65 @@
     });
   }
 
+  /** 版本弹窗：设置区「版本」行点开，显示当前版本并可检查/安装更新。 */
+  function openVersionDialog() {
+    const dlg = $('verDialog');
+    if (!dlg) return;
+    dlg.hidden = false;
+    const cur = $('verDlgCurrent'), latest = $('verDlgLatest'), note = $('verDlgNote');
+    const check = $('verDlgCheck');
+    if (cur) cur.textContent = $('versionTag') ? $('versionTag').textContent : '—';
+    if (latest) latest.textContent = '点击检查';
+    if (note) note.textContent = '检查更新会从 GitHub 拉取最新文件，成功后自动刷新页面。';
+    if (check) check.disabled = false;
+  }
+  function closeVersionDialog() {
+    const dlg = $('verDialog');
+    if (dlg) dlg.hidden = true;
+  }
+  function bindVersionDialog() {
+    const dlg = $('verDialog');
+    if (!dlg) return;
+    const close = $('verDlgClose'), cancel = $('verDlgCancel'), check = $('verDlgCheck');
+    if (close) close.addEventListener('click', closeVersionDialog);
+    if (cancel) cancel.addEventListener('click', closeVersionDialog);
+    dlg.addEventListener('click', (e) => { if (e.target === dlg) closeVersionDialog(); });
+    if (check) check.addEventListener('click', () => {
+      if (typeof window.MR_DO_UPDATE !== 'function') { toast('更新功能不可用'); return; }
+      const latest = $('verDlgLatest'), note = $('verDlgNote');
+      check.disabled = true;
+      if (latest) latest.textContent = '检查中…';
+      if (note) note.textContent = '正在从 GitHub 拉取最新文件…';
+      window.MR_DO_UPDATE((ok, info) => {
+        check.disabled = false;
+        if (ok) {
+          const n = (info && info.files) ? info.files.length : 0;
+          const ver = info && info.display ? String(info.display) : (info && info.version ? String(info.version).slice(0, 8) : '');
+          if (latest) latest.textContent = ver || '已是最新';
+          if (note) note.textContent = n ? `已更新 ${n} 个文件` : '已是最新版本';
+          const vt = $('versionTag');
+          if (vt && ver) vt.textContent = ver;
+          if (info && info.version) markVersionSeen(info.version);
+          if (info && info.restarting) {
+            toast('已更新 ' + n + ' 个文件，服务正在自动重启，请稍候…（版本 ' + ver + '）', 5000);
+            waitForRestart();
+          } else {
+            toast('已更新 ' + n + ' 个文件，正在刷新…（版本 ' + ver + '）', 1800);
+            setTimeout(() => location.reload(), 900);
+          }
+        } else {
+          if (latest) latest.textContent = '检查失败';
+          if (note) note.textContent = '更新失败：' + (info === 'network' ? '网络错误' : String(info).slice(0, 40));
+          toast('更新失败：' + (info === 'network' ? '网络错误' : String(info).slice(0, 40)), 3200);
+        }
+      });
+    });
+  }
+
   async function boot() {
     if (CFG.BRAND) { document.title = CFG.BRAND; $('brandText').textContent = CFG.BRAND; }
     bindUpdateBanner();
+    bindVersionDialog();
     startVersionWatch();
     bootTheme();
     await refreshClientConfig(true);

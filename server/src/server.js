@@ -826,14 +826,15 @@ class Server {
       return;
     }
 
-    // ---- 跨设备观看进度同步（按同步码分组，需 api_key）----
-    // GET  /progress/sync?code=xxx         拉取该码下的全部进度
-    // POST /progress/sync  {code, records} 逐条按 ts 合并上报，返回合并后的全量
-    // DELETE /progress/sync?code=xxx       清空该码（「删除同步进度」用）
+    // ---- 跨设备数据同步（按同步码分组，kind=history|favs|resv，需 api_key）----
+    // GET  /progress/sync?code=xxx&kind=history  拉取该码该类数据（kind 省略=history）
+    // POST /progress/sync  {code, kind, records} 逐条按 ts 合并上报，返回合并后的全量
+    // DELETE /progress/sync?code=xxx[&kind=...]  清空该码（带 kind 只清该类）
     if (pathname === '/progress/sync') {
       const code = String(q.code === undefined ? '' : q.code).trim();
+      const kind = String(q.kind === undefined ? 'history' : q.kind).trim();
       if (method === 'GET') {
-        const r = ProgressSync.get(code);
+        const r = ProgressSync.get(code, kind);
         Res.json(req, res, r.ok ? 200 : 400, r);
         return;
       }
@@ -841,15 +842,16 @@ class Server {
         try {
           const body = await readJson(req);
           const r = ProgressSync.merge(String(body.code === undefined ? code : body.code).trim(),
+            String(body.kind === undefined ? kind : body.kind).trim(),
             Json.optObj(body.records));
           Res.json(req, res, r.ok ? 200 : 400, r);
         } catch (e) {
-          Res.fail(req, res, 400, '进度上报失败：' + String((e && e.message) || e));
+          Res.fail(req, res, 400, '数据上报失败：' + String((e && e.message) || e));
         }
         return;
       }
       if (method === 'DELETE') {
-        const r = ProgressSync.clear(code);
+        const r = ProgressSync.clear(code, kind);
         Res.json(req, res, r.ok ? 200 : 400, r);
         return;
       }
