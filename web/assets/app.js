@@ -48,6 +48,75 @@
     favs() { return this.get('fav', {}); },
     setFavs(v) { this.set('fav', v); }
   };
+  /* ---------------- 跨设备进度同步 ----------------
+     同步码存在本机（mr.syncCode），填同一个码的设备共享一份观看进度。
+     远端按 ts 合并：谁最近看过就以谁为准，手机 / 平板 / 电脑来回切不丢进度。 */
+  const SYNC_CODE_KEY = 'mr.syncCode';
+  const SYNC_PUSH_GAP = 8 * 1000;   // 上报节流：正常播放最多 8 秒一次
+  let syncPushAt = 0;
+  let syncPushTimer = 0;
+  function syncCode() { return String(store.get(SYNC_CODE_KEY, '') || '').trim(); }
+  function setSyncCode(code) { store.set(SYNC_CODE_KEY, String(code || '').trim()); }
+
+  /** 把一次观看记录上报到云端（节流）。force=true 时立即上报（关播放器 / 播完用）。 */
+  function syncPushOne(rec, force) {
+    const code = syncCode();
+    if (!code || !rec || !rec.id) return;
+    const now = Date.now();
+    const send = () => {
+      syncPushAt = Date.now();
+      syncPushTimer = 0;
+      api('/progress/sync', {}, { method: 'POST', body: { code, records: { [rec.id]: rec } } })
+        .catch(() => {});   // 同步失败不影响本地播放
+    };
+    if (force || now - syncPushAt >= SYNC_PUSH_GAP) { send(); return; }
+    if (syncPushTimer) clearTimeout(syncPushTimer);
+    syncPushTimer = setTimeout(send, SYNC_PUSH_GAP - (now - syncPushAt));
+  }
+
+  /** 全量上报本机历史（开同步时把本机已有进度一次性并到云端）。 */
+  async function syncPushAll() {
+    const code = syncCode();
+    if (!code) return false;
+    try {
+      await api('/progress/sync', {}, { method: 'POST', body: { code, records: records.history() } });
+      syncPushAt = Date.now();
+      return true;
+    } catch (e) { return false; }
+  }
+
+  /**
+   * 从云端拉取并按 ts 合并到本地 history：远端更新就覆盖本机；
+   * 本机有而云端没有的保留（Next 次上报会补上去）。返回合并进来的条数。
+   */
+  async function syncPull() {
+    const code = syncCode();
+    if (!code) return 0;
+    let remote;
+    try { remote = await api('/progress/sync', { code }); } catch (e) { return 0; }
+    const items = (remote && remote.items) || {};
+    const hist = records.history();
+    let merged = 0;
+    Object.keys(items).forEach((sid) => {
+      const r = items[sid];
+      if (!r || !sid) return;
+      const local = hist[sid];
+      if (!local || Number(r.ts || 0) > Number(local.ts || 0)) {
+        hist[sid] = Object.assign({ id: sid }, r);
+        merged++;
+      }
+    });
+    if (merged) records.setHistory(hist);
+    return merged;
+  }
+
+  async function syncClearRemote() {
+    const code = syncCode();
+    if (!code) return false;
+    try { await api('/progress/sync', { code }, { method: 'DELETE' }); return true; }
+    catch (e) { return false; }
+  }
+
   const fmtCount = (n) => {
     n = Number(n) || 0;
     if (n >= 1e8) return (n / 1e8).toFixed(1) + ' 亿';
@@ -91,19 +160,24 @@
     }
   }
 
-  async function api(path, params = {}) {
+  async function api(path, params = {}, opts = {}) {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => { if (v !== undefined && v !== null && v !== '') qs.set(k, v); });
     qs.set('api_key', KEY);
     if (SHARE) qs.set('sharecode', SHARE);
     const url = `${API}${path}?${qs.toString()}`;
-    let res = await fetch(url);
+    const init = opts.method ? {
+      method: opts.method,
+      headers: opts.body ? { 'Content-Type': 'application/json' } : {},
+      body: opts.body ? JSON.stringify(opts.body) : undefined,
+    } : undefined;
+    let res = await fetch(url, init);
     if (res.status === 401) {
       // 密钥被轮换过：拉一次最新密钥再重试
       if (await refreshClientConfig(true)) {
         qs.set('api_key', KEY);
         if (SHARE) qs.set('sharecode', SHARE);
-        res = await fetch(`${API}${path}?${qs.toString()}`);
+        res = await fetch(`${API}${path}?${qs.toString()}`, init);
       }
     }
     const text = await res.text();
@@ -771,6 +845,18 @@
       <div class="mine-panel" data-panel="resv" hidden><div class="mini-list" id="reserveList"></div></div>
       <div class="mine-settings">
         <div class="ms-head">设置</div>
+        <div class="ms-sync" id="syncBox">
+          <div class="ms-sync-head">
+            <span class="ms-sync-title">多设备同步</span>
+            <span class="ms-sync-state" id="syncState"></span>
+          </div>
+          <div class="ms-sync-body" id="syncBody">
+            <input id="syncCodeInput" class="ms-sync-input" type="text" maxlength="32"
+              placeholder="输入同步码（4-32位字母数字）" autocomplete="off" spellcheck="false">
+            <button class="ms-sync-btn" id="syncEnableBtn">开启</button>
+          </div>
+          <div class="ms-sync-tip" id="syncTip">手机 / 平板 / 电脑填同一个同步码，观看进度自动同步</div>
+        </div>
         <button class="ms-row" id="cacheRow">
           <span>播放缓存</span><span class="ms-val" id="cacheVal">读取中…</span>
         </button>
@@ -832,6 +918,9 @@
         loadCache();
       });
     }
+
+    // ---- 多设备同步设置 ----
+    bindSyncSettings();
 
     // 版本号
     const verVal = $('verVal');
@@ -981,6 +1070,74 @@
       openDetail(target.id, target);
     });
     return node;
+  }
+
+  /** 「我的 → 多设备同步」：输入同步码开启 / 关闭、手动立即同步、清除云端进度。 */
+  function bindSyncSettings() {
+    const box = $('syncBox'), state = $('syncState'), body = $('syncBody');
+    const input = $('syncCodeInput'), enable = $('syncEnableBtn'), tip = $('syncTip');
+    if (!box || !state || !body || !input || !enable || !tip) return;
+    const code = syncCode();
+
+    const paint = () => {
+      const c = syncCode();
+      if (c) {
+        state.textContent = '已开启 · ' + c;
+        state.className = 'ms-sync-state on';
+        input.value = c;
+        enable.textContent = '关闭';
+        tip.innerHTML = '本机进度会自动同步到其它填同一码的设备 · '
+          + '<button class="ms-sync-link" id="syncNowBtn">立即同步</button> · '
+          + '<button class="ms-sync-link danger" id="syncClearBtn">清除云端进度</button>';
+        const nowBtn = $('syncNowBtn');
+        if (nowBtn) nowBtn.addEventListener('click', async () => {
+          nowBtn.disabled = true;
+          const okPull = await syncPull();
+          const okPush = await syncPushAll();
+          nowBtn.disabled = false;
+          toast(okPull || okPush ? `已同步${okPull ? `，拉回 ${okPull} 条` : ''}` : '同步失败，稍后再试');
+          renderMine();
+        });
+        const clearBtn = $('syncClearBtn');
+        if (clearBtn) clearBtn.addEventListener('click', async () => {
+          if (!confirm('清除云端这个同步码下的所有观看进度？本机记录会保留。')) return;
+          clearBtn.disabled = true;
+          const ok = await syncClearRemote();
+          clearBtn.disabled = false;
+          toast(ok ? '云端进度已清除' : '清除失败，稍后再试');
+        });
+      } else {
+        state.textContent = '未开启';
+        state.className = 'ms-sync-state';
+        enable.textContent = '开启';
+        tip.textContent = '手机 / 平板 / 电脑填同一个同步码，观看进度自动同步';
+      }
+    };
+    paint();
+
+    enable.addEventListener('click', async () => {
+      const c = syncCode();
+      if (c) {
+        // 关闭同步：清本机码，云端数据留着（下次填回同一个码还能取回）
+        setSyncCode('');
+        toast('已关闭多设备同步');
+        paint();
+        return;
+      }
+      const val = input.value.trim();
+      if (!/^[A-Za-z0-9_-]{4,32}$/.test(val)) {
+        toast('同步码需 4-32 位字母、数字、下划线或连字符');
+        return;
+      }
+      setSyncCode(val);
+      enable.disabled = true;
+      const okPush = await syncPushAll();
+      const got = await syncPull();
+      enable.disabled = false;
+      paint();
+      toast(okPush ? `同步已开启${got ? `，拉回 ${got} 条进度` : ''}` : '同步已开启（首次上报失败，播放时会自动重试）');
+      if (got) renderMine();
+    });
   }
 
   /* ---------------- 搜索 ---------------- */
@@ -2111,6 +2268,7 @@
       ts: Date.now()
     };
     records.setHistory(hist);
+    syncPushOne(hist[detail.seriesId], force);   // 同步到其它设备（节流，失败不影响播放）
   }
 
   /* ---------------- 下一季提示 ---------------- */
@@ -3880,6 +4038,12 @@
     startVersionWatch();
     bootTheme();
     await refreshClientConfig(true);
+    // 启动时拉一次云端进度（开启了同步才拉），合并后「继续观看」直接读最新进度
+    if (syncCode()) {
+      syncPull().then((n) => {
+        if (n && home.view === 'mine') renderMine();
+      }).catch(() => {});
+    }
     const savedQ = store.get('mr.quality', '');
     if (savedQ && QUALITIES.includes(savedQ)) play.quality = savedQ;
     const savedSpeed = Number(store.get('mr.speed', 1));

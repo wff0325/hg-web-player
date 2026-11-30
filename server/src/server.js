@@ -27,6 +27,7 @@ const Comments = require('./service/comments');
 const OhgData = require('./service/ohg-data');
 const Ohg = require('./service/ohg');
 const WebSync = require('./service/web-sync');
+const ProgressSync = require('./service/progress-sync');
 const Http = require('./util/http');
 const Json = require('./util/json');
 const Config = require('./util/config');
@@ -823,6 +824,35 @@ class Server {
       }
       Res.json(req, res, 200, m);
       return;
+    }
+
+    // ---- 跨设备观看进度同步（按同步码分组，需 api_key）----
+    // GET  /progress/sync?code=xxx         拉取该码下的全部进度
+    // POST /progress/sync  {code, records} 逐条按 ts 合并上报，返回合并后的全量
+    // DELETE /progress/sync?code=xxx       清空该码（「删除同步进度」用）
+    if (pathname === '/progress/sync') {
+      const code = String(q.code === undefined ? '' : q.code).trim();
+      if (method === 'GET') {
+        const r = ProgressSync.get(code);
+        Res.json(req, res, r.ok ? 200 : 400, r);
+        return;
+      }
+      if (method === 'POST') {
+        try {
+          const body = await readJson(req);
+          const r = ProgressSync.merge(String(body.code === undefined ? code : body.code).trim(),
+            Json.optObj(body.records));
+          Res.json(req, res, r.ok ? 200 : 400, r);
+        } catch (e) {
+          Res.fail(req, res, 400, '进度上报失败：' + String((e && e.message) || e));
+        }
+        return;
+      }
+      if (method === 'DELETE') {
+        const r = ProgressSync.clear(code);
+        Res.json(req, res, r.ok ? 200 : 400, r);
+        return;
+      }
     }
 
     // 官方时间轴弹幕。series_id 用作 business_param.book_id，vid 是本集 group_id，

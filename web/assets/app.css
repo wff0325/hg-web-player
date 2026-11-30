@@ -861,6 +861,32 @@ html[data-theme="light"] .mh-glow {
 .ms-val { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .ms-arrow { color: var(--muted); font-size: 16px; line-height: 1; }
 
+/* 多设备同步 */
+.ms-sync { padding: 12px 14px; border-top: 1px solid var(--line); }
+.ms-sync-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ms-sync-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+.ms-sync-state { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ms-sync-state.on { color: #3dd68c; font-weight: 600; }
+.ms-sync-body { display: flex; gap: 8px; margin-top: 10px; }
+.ms-sync-input {
+  flex: 1; min-width: 0; padding: 9px 11px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--bg-soft); color: var(--text);
+  font-size: 13px; outline: none;
+}
+.ms-sync-input:focus { border-color: rgba(255,45,85,.55); box-shadow: 0 0 0 3px rgba(255,45,85,.12); }
+.ms-sync-btn {
+  flex: 0 0 auto; padding: 0 15px; border: 0; border-radius: 9px;
+  background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.ms-sync-btn:disabled { opacity: .55; cursor: default; }
+.ms-sync-tip { margin-top: 8px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
+.ms-sync-link {
+  border: 0; background: none; padding: 0; color: var(--accent);
+  font-size: 11.5px; cursor: pointer; text-decoration: underline;
+}
+.ms-sync-link.danger { color: #ff6b6b; }
+.ms-sync-link:disabled { opacity: .5; cursor: default; }
+
 /* ---------- 播放器 ---------- */
 .player { position: fixed; inset: 0; z-index: 90; background: #000; }
 /* 绝对定位 + margin:auto 居中：旋转时由 JS 直接改宽高，转完仍然居中 */

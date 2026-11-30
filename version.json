@@ -1,4 +1,4 @@
 {
-  "version": "v2.4.2",
-  "note": "统一下一季查询：全季展示、跨季连播、预约、上线检查四处改为同一个数据源（/series-seasons）+ 同一个挑选函数 pickNextSeason，消除「全季有、连播却漏」的不一致。1) 删除自动播放专用的 pickNextFromOfficial（跳待上线+标题风格校验+唯一候选）和 /search 标题猜测兜底；2) 删除预约检查里的 /search 兜底；3) 统一 pickNextSeason(items, want, sid, allowUpcoming)：连播传 false（待上线不能播），预约/上线检查/预约行跳转传 true；官方 season_index 权威，不再做基名/风格/唯一性校验；4) 清理死代码 sameSeasonBase/seasonStyle。真实数据验证：万妖图录传第十五季→连播无（第16季待上线）、预约指向第16季；学法律/烛九阴/糯糯下山/持械入宋→连播与预约都正确取已上线第2季。三端 375/768/1280 无溢出无报错。"
+  "version": "v2.5.0",
+  "note": "新增跨设备观看进度同步（手机/平板/电脑）。用同步码分组：我的→设置→多设备同步，填同一个码即可互相同步进度。1) 后端新增 server/src/service/progress-sync.js：按同步码把进度存到 server/config/progress-sync.json（不在发布清单，隐私不泄露），逐条按 ts 取新、每码最多500条、全局最多200码自动淘汰，GET/POST/DELETE /progress/sync 沿用 api_key 鉴权；2) 前端 saveProgress 后节流8秒上报（关播放器/播完立即上报），启动和开同步时拉取并按 ts 合并到本地 history，「继续观看」自动读最新进度；3) 设置区加同步码输入框、开启/关闭、立即同步、清除云端进度；4) api() 支持 method/body 以复用现有鉴权重试。实测：设备A上报第12集→设备B填同码拉回index=12；设备B看到20集上报→云端更新为20集；旧ts被忽略；三端375/768/1280无溢出无报错。"
 }
