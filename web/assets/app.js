@@ -74,6 +74,16 @@
     syncPushTimer = setTimeout(send, SYNC_PUSH_GAP - (now - syncPushAt));
   }
 
+  /** 预约记录补 id：它的 value 里没有 id（seriesId 是外层 key），后端靠这个做主键。 */
+  function resvForSync() {
+    const out = {};
+    const all = reservations();
+    Object.keys(all).forEach((sid) => {
+      if (all[sid]) out[sid] = Object.assign({ id: sid }, all[sid]);
+    });
+    return out;
+  }
+
   /** 上报某一类数据（favs/resv 变更时调用，立即上传不节流）。 */
   function syncPushKind(kind) {
     const code = syncCode();
@@ -81,7 +91,7 @@
     let data;
     try {
       if (kind === 'favs') data = records.favs();
-      else if (kind === 'resv') data = reservations();
+      else if (kind === 'resv') data = resvForSync();
       else if (kind === 'history') data = records.history();
       else return;
     } catch (e) { return; }
@@ -104,7 +114,7 @@
     const bundles = [
       ['history', records.history()],
       ['favs', records.favs()],
-      ['resv', reservations()],
+      ['resv', resvForSync()],
     ];
     let ok = false;
     for (const [kind, data] of bundles) {

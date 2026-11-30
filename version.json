@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.0",
-  "note": "收藏/预约纳入同步 + 顶栏刷新按钮 + 版本弹窗。1) 同步后端扩展为三类数据 kind=history/favs/resv 分桶，兼容旧格式；收藏变更、预约增删销账都即时同步；删除用墓碑(deleted)标记让其它设备同步删除；拉取按 ts/at 取新，加 suppressResvSync 防回环。实测云端三类分桶读写正确、墓碑生效、浏览器拉回收藏《收藏的剧X》与预约《剧Y第3季》。2) 顶栏原来的「检查更新」按钮改成「刷新页面」按钮（单纯 reload，不触发 GitHub 更新）。3) 更新功能移到「我的→设置→版本与更新」行，点击弹窗显示当前版本+检查更新按钮，检查时显示最新版本、更新后自动刷新；版本轮询发现新版时也弹这个窗。三端 375/768/1280 无溢出，弹窗移动端宽335px自适应。"
+  "version": "v2.6.1",
+  "note": "修复预约同步失效。根因：预约记录的 value 里没有 id/series_id（seriesId 是外层 key），后端 clean() 取不到 sid 把整条过滤掉，上报后 changed=0、云端始终为空；上一轮 v2.6.0 的测试用了带 series_id 的假数据所以没暴露。修复：后端 merge() 把外层 key 作为 fallbackSid 传给 clean()；前端 resvForSync() 给每条预约补 id，syncPushKind/syncPushAll 都走它。实测真实预约结构上报 changed=1、nextId/nextNum/nextTitle/base/num/at/online 字段完整；浏览器端到端拉回后「我的预约」显示正确的下一季《宠上天4》。测试数据已清理，只保留真实 0624 码。"
 }

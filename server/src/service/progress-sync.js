@@ -142,7 +142,9 @@ class ProgressSync {
       if (!/^\d{1,30}$/.test(sid)) continue;          // series_id 必须是数字串
       const r = Json.optObj(records[sid]);
       if (r === null) continue;
-      const clean = this.clean(r);
+      // 预约记录的 value 里没有 id/series_id（seriesId 是外层 key），
+      // 这里把 key 注入进去，否则 clean() 取不到 sid 会把整条丢掉。
+      const clean = this.clean(r, sid);
       if (clean === null) continue;
       const old = bucket.get(sid);
       const oldTs = old ? Number(old.ts || old.at || 0) : 0;
@@ -192,8 +194,9 @@ class ProgressSync {
   }
 
   /** 净化单条记录：白名单字段 + 长度限制。预约记录额外保留 next* 字段。 */
-  clean(r) {
-    const sid = String(Json.optStr(r.series_id, '') || Json.optStr(r.id, '')).trim();
+  clean(r, fallbackSid) {
+    const sid = String(Json.optStr(r.series_id, '') || Json.optStr(r.id, '')
+      || Json.optStr(fallbackSid, '')).trim();
     if (!/^\d{1,30}$/.test(sid)) return null;
     const tRaw = Json.optStr(r.ts, Json.optStr(r.at, String(Date.now())));
     const ts = Number(tRaw);
