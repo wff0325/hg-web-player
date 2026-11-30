@@ -124,8 +124,10 @@ async function searchItems(query, limit, filters, fast) {
     raw.push(s);
     if (raw.length >= cap) break;
   }
-  // SDK 的搜索结果不带封面/标签/热度，用 getSeriesBatch 一次批量补齐（避免逐部 getSeries）。
-  const items = await enrichByBatch(raw);
+  // openhongguo PR #26 之后，搜索的剧集卡片自带 cover_url（series_cover），
+  // 只有个别条目缺封面时才值得再走一次 getSeriesBatch 批量补齐（那步要 6~9 秒）。
+  const needFill = raw.some((s) => !String((s && (s.cover_url || s.cover)) || ''));
+  const items = needFill ? await enrichByBatch(raw) : raw.map((s) => toSeries(s));
   // 搜索结果会混入话题/UGC 条目（无 series_id、补不到封面），它们不可播放，
   // 直接过滤，否则前端会出现一整片空白封面的卡片。
   return items.filter((x) => x && x.series_id && x.cover);

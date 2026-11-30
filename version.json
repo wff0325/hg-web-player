@@ -1,4 +1,4 @@
 {
-  "version": "v2.3.9",
-  "note": "「我的」页重排 + 联想下拉带封面。1) 我的页改版：顶部统计卡（看过部数/总集数/收藏/预约，暖色光晕+渐变头像）、继续观看/我的收藏/我的预约三 Tab 切换（不再垂直堆叠）、继续观看加进度条（index/eps 百分比）、设置区卡片化（播放缓存占用可点击清理 + 清空观看历史 + 更换播放设备 + 版本号，缓存读 /cache/info、版本读 /version）。2) 联想下拉补封面：fetchSuggest 改为先出 SDK 文本联想（快），再异步请求 /search?fast=1&limit=6 拿带封面结果替换；后端 search 新增 fast 参数（maxPages=1，实测 2.5s）。3) 三端适配（用户强调）：我的页 375/768/1280 全部实测无横向溢出，375 下统计项收紧到单行、Tab 三等分；搜索页 375 下热搜榜剧名截断、猜你想搜正常换行。注意 .mine 需要 width:100%+margin:auto 才在 grid 里真正居中（只设 grid-column:1/-1 宽度不会撑开）。"
+  "version": "v2.4.0",
+  "note": "合入 openhongguo PR #26：搜索结果自带封面。1) 根因：SDK 的 ParseSearchTab 已解码 video_detail.series_cover，但组装剧集卡片时漏写 CoverURL（同一文件里首页瀑布流和视频 tab 的 video_detail_list 都带了，只有搜索没带），导致 Client.Search 返回的剧集大多没封面。2) 修复：在 internal/protocol/parse.go 的搜索分支补 CoverURL: v.VideoDetail.Cover，并用项目自带 Go 1.24.5（.tmp-ohg/gotool/go）重新编译 wasm，替换 vendor/openhongguo/dist/openhongguo.wasm（旧文件已备份到 .tmp-ohg/backup-old-dist/）。3) 连带优化：ohg-data.searchItems 之前无条件走 enrichByBatch 用 getSeriesBatch 补封面（6~9 秒），现在 SDK 已带 cover_url 就跳过，只在个别条目缺封面时才补——实测搜索「猫」19 条全有封面，耗时从 10.3s 降到 3.8s。4) SDK 返回的封面是 p3-reading-sign 的 .heic 带签名链接，浏览器解不了，仍由 cover() 统一转成 p6-novel.byteimg.com 的 jpeg（实测 HTTP 200 / image/jpeg）。"
 }
