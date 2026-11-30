@@ -973,7 +973,7 @@
         try {
           const resp = await api('/series-seasons', { series_id: r.id });
           if (resp && resp.ok === true) {
-            const next = pickSeasonByIndex(resp.items, r.num + 1, r.base, r.id);
+            const next = pickNextSeason(resp.items, r.num + 1, r.id, true);
             if (next) target = { id: next.id, title: next.title, cover: next.cover };
           }
         } catch (e) { /* 查不到就进当前季 */ }
@@ -2225,38 +2225,6 @@
   }
 
   /**
-   * 判定两个标题是否同一系列。移植自 openhongguo sdk/series.go:
-   *   candBase := seasonBaseTitle(item.Title)
-   *   if candBase != base && !HasPrefix(candBase, base) && !HasPrefix(base, candBase) { continue }
-   * 即归一化主干后做双向前缀匹配，容忍「…修仙」/「…修仙的」这类结尾差异，
-   * 避免用严格相等时差一个「的」就把整部剧的全季全过滤掉。
-   */
-  function sameSeasonBase(titleA, titleB) {
-    const a = seasonStem(titleA);
-    const b = seasonStem(titleB);
-    if (a === '' || b === '') return false;
-    return a === b || a.startsWith(b) || b.startsWith(a);
-  }
-
-  /**
-   * 季号写法分类。官方同一系列的命名风格统一，不同写法是不同的剧：
-   *   'plain'      二季      （省略「第」+ 中文数字）
-   *   'plain-ar'   2季       （省略「第」+ 阿拉伯数字）
-   *   'di'         第二季    （带「第」+ 中文数字）
-   *   'di-ar'      第2季     （带「第」+ 阿拉伯数字）
-   * 「…考试二季」的续集只能是「…考试三季」；「…考试第二季」的续集才是「…考试第三季」。
-   * 返回 null 表示标题里没有季号（不做风格限制）。
-   */
-  function seasonStyle(title) {
-    const m = String(title || '').match(/(第)?\s*([0-9零〇一二两三四五六七八九十百]+)\s*季\s*$/);
-    if (!m) return null;
-    const hasDi = !!m[1];
-    const arabic = /^[0-9]+$/.test(m[2]);
-    if (!hasDi) return arabic ? 'plain-ar' : 'plain';
-    return arabic ? 'di-ar' : 'di';
-  }
-
-  /**
    * 全季横滑轨道：鼠标拖拽 + 左右箭头 + 边缘渐隐。
    * 触屏继续走浏览器原生横向滚动，不抢纵向页面手势。
    */
@@ -2324,58 +2292,34 @@
   }
 
   /**
-   * 从官方「相关作品」里挑下一季。
-   * 严格判定（移植自 hongguoTV RelatedWorks.nextSeason）：
-   *  - 季号 = 当前季号 + 1（season_index 优先，其次标题里的季号）
-   *  - 标题主干完全相同
-   *  - 已上线（非待上线）
-   *  - 唯一候选才认（多个同 stem 候选说明数据不可靠，宁可不给也不给错）
+   * 从官方全季里挑「下一季」——全季展示、自动播放、预约共用这一套。
+   *
+   * 数据源只有一个：/series-seasons（SDK seasons()，官方按 album_id 权威分组）。
+   * 全季区块拿到 items 就全量渲染、不做过滤，所以从不漏；以前自动播放另写了
+   * pickNextFromOfficial（跳待上线 + 标题风格校验 + 唯一候选）再回退 /search 猜标题，
+   * 同一个接口却得出不同结果——这就是「全季有、连播漏」的根源，现已删除。
+   *
+   * 四个调用点（连播 / 预约 / 上线检查 / 预约行跳转）都走这里，只用一个开关区分语义：
+   * 自动播播放不了未上线的季 → allowUpcoming=false；预约恰恰要指向未上线的季 → true。
+   * 官方 season_index 已权威，不再做基名 / 风格 / 唯一性校验。
+   *
+   * @param {Array} items 官方全季 items
+   * @param {number} want 目标季号（当前季 + 1）
+   * @param {string} sid  当前季 series_id（排除自身）
+   * @param {boolean} allowUpcoming 是否允许待上线季
    */
-  function pickNextFromOfficial(items, cur, sid, curTitle) {
-    if (seasonStem(cur.base || '') === '') return null;
-    const want = cur.num + 1;
-    // 当前剧季号写法（第X季 / X季）。标题里没有季号时为 null，不做限制。
-    const curStyle = seasonStyle(curTitle || '');
-    const cands = [];
-    for (const it of items || []) {
-      if (!it || it.upcoming) continue;
-      if (String(it.series_id) === String(sid)) continue;
-      const idx = Number(it.season_index) > 0 ? Number(it.season_index) : 0;
-      const fromTitle = parseSeason(it.title);
-      const index = idx > 0 ? idx : (fromTitle ? fromTitle.num : 0);
-      if (index !== want) continue;
-      if (!sameSeasonBase(it.title, cur.base)) continue;
-      // 写法一致才认——但这只该用于「没有官方季号」的候选。
-      // 官方 season_index 已经明确是同一系列的第 N 季时，标题风格不一致也要认：
-      // 同一部剧不同季可能混用「…第二季」和「…宠上天3」（实测母凭子贵第2季 vs 第3季），
-      // 过严会把真正上线的下一季漏掉，用户从预约点进去还是旧季。
-      if (curStyle !== null && idx <= 0 && seasonStyle(it.title) !== curStyle) continue;
-      cands.push({
-        id: String(it.series_id), title: it.title,
-        cover: it.cover || '', episodes: it.episode_cnt || 0,
-      });
-    }
-    return cands.length === 1 ? cands[0] : null;
-  }
-
-  /**
-   * 按季号从官方全季里取某一季，**包括「待上线」的**。
-   * 预约要用它：全季接口里第16季（upcoming=true）是有的，预约就该直接指向它，
-   * 而不是靠「当前季+1」去猜一个没有名字的季。
-   * 官方 season_index 已经权威，标题风格（第16季 / …16）不一致也认。
-   */
-  function pickSeasonByIndex(items, want, base, sid) {
+  function pickNextSeason(items, want, sid, allowUpcoming) {
     for (const it of items || []) {
       if (!it) continue;
       if (String(it.series_id) === String(sid)) continue;
+      if (!allowUpcoming && it.upcoming) continue;
       const idx = Number(it.season_index) > 0 ? Number(it.season_index) : 0;
       const fromTitle = parseSeason(it.title);
       const index = idx > 0 ? idx : (fromTitle ? fromTitle.num : 0);
       if (index !== want) continue;
-      if (base && seasonStem(base) !== '' && !sameSeasonBase(it.title, base)) continue;
       return {
         id: String(it.series_id), title: it.title, cover: it.cover || '',
-        num: index, upcoming: !!it.upcoming,
+        num: index, upcoming: !!it.upcoming, episodes: Number(it.episode_cnt || 0),
       };
     }
     return null;
@@ -2506,37 +2450,16 @@
     if (!force && running) return running;
 
     const task = (async () => {
+      // 与全季、预约同一套：官方 /series-seasons 一次查询，按季号取下一季。
+      // 不再有 /search 标题猜测兜底——那条路径会把标题相似的不同剧当成下一季，
+      // 也是「全季有、连播却漏」的第二个来源。官方说没有就是没有。
       let next = null;
-      let officialOk = false;
-
-      // 1) 官方「相关作品」优先：权威分组，能区分标题相似的不同的剧。
       try {
         const r = await api('/series-seasons', { series_id: sid, refresh: force ? '1' : '0' });
         if (r && r.ok === true) {
-          officialOk = true;
-          next = pickNextFromOfficial(r.items, cur, sid, meta.title);
+          next = pickNextSeason(r.items, cur.num + 1, sid, false);
         }
-      } catch (e) { /* 接口不可用，走下面的搜索兜底 */ }
-
-      // 2) 只有官方接口「不可用」时才回退搜索。官方明确返回但没有下一季
-      //    （officialOk=true, next=null）就相信官方，不再用标题猜——否则又会误判。
-      if (!officialOk) {
-        try {
-          const r = await api('/search', { q: cur.base, limit: 30 });
-          let bestNum = Infinity;
-          for (const it of r.results || []) {
-            const d = normalize(it);
-            if (!d.id || d.id === sid) continue;
-            const s = parseSeason(d.title);
-            if (s === null || s.num <= cur.num || s.num >= bestNum) continue;
-            if (!sameSeasonBase(d.title, cur.base)) continue;
-            bestNum = s.num;
-            next = d;
-          }
-        } catch (e) {
-          next = null;
-        }
-      }
+      } catch (e) { /* 接口不可用，当作没有下一季 */ }
 
       // 找到后异步预取下一季第 1 集（不阻塞返回）
       if (next !== null) {
@@ -2669,7 +2592,7 @@
     let next = null;
     try {
       const r = await api('/series-seasons', { series_id: seriesId });
-      if (r && r.ok === true) next = pickSeasonByIndex(r.items, cur.num + 1, cur.base, seriesId);
+      if (r && r.ok === true) next = pickNextSeason(r.items, cur.num + 1, seriesId, true);
     } catch (e) { /* 查不到就只记当前季，检查时再按 num+1 兜底 */ }
 
     all[seriesId] = {
@@ -2737,19 +2660,17 @@
       if (!r || !r.base) continue;
       const curNum = r.num || 1;
       let found = null;
-      let officialOk = false;
-      // 官方「相关作品」优先：避免把标题相似的不同剧当成下一季
+      // 与全季、连播同一个数据源：官方 /series-seasons，不再用 /search 猜标题
       try {
         const resp = await api('/series-seasons', { series_id: sid });
         if (resp && resp.ok === true) {
-          officialOk = true;
           const items = resp.items || [];
           // 预约时已经记下下一季 id → 直接看它是否上线（不再靠 num+1 去猜）
           let target = null;
           if (r.nextId) {
             target = items.find((i) => i && String(i.series_id) === String(r.nextId)) || null;
           }
-          if (!target) target = pickSeasonByIndex(items, curNum + 1, r.base, sid);
+          if (!target) target = pickNextSeason(items, curNum + 1, sid, true);
           if (target) {
             const tNum = Number(target.season_index) || (curNum + 1);
             // 名字补进记录：老记录没有 nextTitle，列表会退回显示当季
@@ -2766,22 +2687,7 @@
             saveReservations(all);
           }
         }
-      } catch (e) { /* 接口不可用，走搜索兜底 */ }
-      if (!officialOk) {
-        try {
-          const res = await api('/search', { q: r.base, limit: 30 });
-          let best = Infinity;
-          for (const it of res.results || []) {
-            const d = normalize(it);
-            if (!d.id) continue;
-            const s = parseSeason(d.title);
-            if (s === null || s.num <= curNum || s.num >= best) continue;
-            if (!sameSeasonBase(d.title, r.base)) continue;
-            best = s.num;
-            found = { seriesId: d.id, title: d.title, num: s.num, cover: d.cover, reserved: r };
-          }
-        } catch (e) { /* 单部查询失败不影响其它 */ }
-      }
+      } catch (e) { /* 接口不可用：本次不更新，下次打开再查 */ }
       // nextId/nextTitle 在上面的官方分支里已经落库（含「待上线」），这里只收集命中项。
       // 不用 notifiedNum 判断「弹过没有」——弹窗只是提醒，没播放下次打开继续弹。
       if (found) hits.push(found);
