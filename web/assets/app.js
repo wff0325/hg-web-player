@@ -934,16 +934,29 @@
   function reserveRow(r) {
     const node = el('div', 'mini-row reserve-row');
     const kind = r.kind || '季';
-    const cover = r.cover
-      ? `<img loading="lazy" src="${esc(r.cover)}" alt="">`
+    // 已上线就展示新季（用户反馈：列表里还显示旧的一季，容易以为没更新）
+    const online = !!r.online;
+    // 有下一季名字就显示它（万妖图录传第十六季）；老记录没有则退回剧名基名，
+    // 避免「…第十五季」这种当季标题让人以为约错了季。
+    const shownTitle = r.nextTitle || r.base || r.title || '未命名';
+    const shownCover = (r.nextCover || r.cover);
+    const cover = shownCover
+      ? `<img loading="lazy" src="${esc(shownCover)}" alt="">`
       : `<div class="cover-ph">📅</div>`;
+    // 记录里的 num 是「当前季」（内部用它去找 num+1），但给用户看的应该是
+    // 「预约的那一季」= num+1，否则在第15季点预约会显示成「已预约第15季」，
+    // 看着像约了已经上线的当季（用户反馈的坑）。
+    const wantNum = (r.num || 1) + 1;
+    const sub = online
+      ? `第 ${r.nextNum || wantNum} ${kind}已上线 · 点开直接看`
+      : `已预约第 ${wantNum} ${kind} · 上线时提醒你`;
     node.innerHTML = `${cover}
       <div class="info">
-        <div class="t">${esc(r.title || '未命名')}</div>
-        <div class="s">已预约第 ${r.num || 1} ${kind}${r.eps ? ' · 共 ' + r.eps + ' 集' : ''} · 上线时提醒你</div>
+        <div class="t">${esc(shownTitle)}</div>
+        <div class="s${online ? ' online' : ''}">${sub}</div>
       </div>
       <button class="row-del" aria-label="取消预约" title="取消预约">取消预约</button>`;
-    node.addEventListener('click', (ev) => {
+    node.addEventListener('click', async (ev) => {
       if (ev.target.closest('.row-del')) {
         ev.stopPropagation();
         cancelReservation(r.id);
@@ -952,7 +965,20 @@
         renderMine();
         return;
       }
-      openDetail(r.id, { id: r.id, title: r.title, cover: r.cover });
+      // 预约的是「下一季」：如果它已经上线，直接进新季，别再把用户带到旧季去
+      // （用户反馈：上线后从「我的预约」点进去，播的还是前一季）。
+      // 预约时已经记下下一季 id → 直接进它；老记录没有才现查
+      let target = { id: r.nextId || r.id, title: r.nextTitle || r.title, cover: r.nextCover || r.cover };
+      if (!r.nextId && r.base && r.num) {
+        try {
+          const resp = await api('/series-seasons', { series_id: r.id });
+          if (resp && resp.ok === true) {
+            const next = pickSeasonByIndex(resp.items, r.num + 1, r.base, r.id);
+            if (next) target = { id: next.id, title: next.title, cover: next.cover };
+          }
+        } catch (e) { /* 查不到就进当前季 */ }
+      }
+      openDetail(target.id, target);
     });
     return node;
   }
@@ -1870,6 +1896,8 @@
     play.index = Math.min(Math.max(1, index), detail.episodes.length);
     const ep = currentEp();
     if (!ep) return;
+    // 播放了预约等来的新季 → 预约自动销账（用户要求「播放后自动消失」）
+    consumeReservation(detail.seriesId);
     hideNextSeason();
     closePanels();            // 换集时把上一集留着的面板收掉
     rememberVid(detail.seriesId, ep.vid);   // 兜底名单：后端取不到剧集列表时仍能删当前集
@@ -2143,7 +2171,13 @@
     const parsed = parseSeason(title);
     if (parsed !== null) return parsed;
     const idx = Number((meta && meta.season_index) || 0);
-    if (idx > 0) return { base: title, num: idx, kind: '季' };
+    if (idx > 0) {
+      // 有一批剧标题是「…宠上天3」这种纯数字结尾，parseSeason 认不出季号，
+      // 只能靠 season_index。此时 base 必须把尾部数字去掉，否则
+      // 「…宠上天3」和全季里的「…宠上天4」基名对不上，预约永远找不到下一季。
+      const stripped = title.replace(new RegExp('\\s*' + idx + '\\s*$'), '').trim();
+      return { base: stripped || title, num: idx, kind: '季' };
+    }
     return title === '' ? null : { base: title, num: 1, kind: '季' };
   }
 
@@ -2311,14 +2345,40 @@
       const index = idx > 0 ? idx : (fromTitle ? fromTitle.num : 0);
       if (index !== want) continue;
       if (!sameSeasonBase(it.title, cur.base)) continue;
-      // 写法必须一致：「…考试二季」的续集应是「…考试三季」，不是「…考试第三季」
-      if (curStyle !== null && seasonStyle(it.title) !== curStyle) continue;
+      // 写法一致才认——但这只该用于「没有官方季号」的候选。
+      // 官方 season_index 已经明确是同一系列的第 N 季时，标题风格不一致也要认：
+      // 同一部剧不同季可能混用「…第二季」和「…宠上天3」（实测母凭子贵第2季 vs 第3季），
+      // 过严会把真正上线的下一季漏掉，用户从预约点进去还是旧季。
+      if (curStyle !== null && idx <= 0 && seasonStyle(it.title) !== curStyle) continue;
       cands.push({
         id: String(it.series_id), title: it.title,
         cover: it.cover || '', episodes: it.episode_cnt || 0,
       });
     }
     return cands.length === 1 ? cands[0] : null;
+  }
+
+  /**
+   * 按季号从官方全季里取某一季，**包括「待上线」的**。
+   * 预约要用它：全季接口里第16季（upcoming=true）是有的，预约就该直接指向它，
+   * 而不是靠「当前季+1」去猜一个没有名字的季。
+   * 官方 season_index 已经权威，标题风格（第16季 / …16）不一致也认。
+   */
+  function pickSeasonByIndex(items, want, base, sid) {
+    for (const it of items || []) {
+      if (!it) continue;
+      if (String(it.series_id) === String(sid)) continue;
+      const idx = Number(it.season_index) > 0 ? Number(it.season_index) : 0;
+      const fromTitle = parseSeason(it.title);
+      const index = idx > 0 ? idx : (fromTitle ? fromTitle.num : 0);
+      if (index !== want) continue;
+      if (base && seasonStem(base) !== '' && !sameSeasonBase(it.title, base)) continue;
+      return {
+        id: String(it.series_id), title: it.title, cover: it.cover || '',
+        num: index, upcoming: !!it.upcoming,
+      };
+    }
+    return null;
   }
 
   /**
@@ -2526,12 +2586,12 @@
         + `<div class="ns-sub">${reserved ? '已预约下一季，上线时首页会提醒你' : '暂未找到下一季，可预约，上线时提醒你'}</div></div>`
         + `<div class="ns-actions"><button class="btn ${reserved ? 'ghost' : 'primary'}" id="nsReserve">${reserved ? '取消预约' : '预约下一季'}</button>`
         + '<button class="btn ghost" id="nsClose">关闭</button></div></div>';
-      $('nsReserve').addEventListener('click', () => {
+      $('nsReserve').addEventListener('click', async () => {
         if (isReserved(detail.seriesId)) {
           cancelReservation(detail.seriesId);
           toast('已取消预约');
         } else {
-          const added = reserveSeason(detail.seriesId, detail.meta);
+          const added = await reserveSeason(detail.seriesId, detail.meta);
           toast(added ? '已预约，下一季上线时首页会提醒你' : '预约失败');
         }
         showNextSeasonPrompt();   // 刷新按钮状态
@@ -2596,13 +2656,22 @@
   const RES_KEY = 'mr.reservations';
   function reservations() { return store.get(RES_KEY, {}); }
   function saveReservations(r) { store.set(RES_KEY, r); }
-  function reserveSeason(seriesId, meta) {
+  async function reserveSeason(seriesId, meta) {
     if (!seriesId) return false;
     const cur = currentSeason(meta);
     if (cur === null) return false;
     const all = reservations();
     const old = all[seriesId];
-    if (old && old.num === cur.num) return false;   // 已预约过这一季
+    if (old && old.num === cur.num && old.nextTitle) return false;   // 已预约过这一季
+
+    // 预约时就把「下一季」定下来：全季接口里待上线的那一季也算，
+    // 这样列表能显示真实的下一季名字（万妖图录传第十六季），而不是当季。
+    let next = null;
+    try {
+      const r = await api('/series-seasons', { series_id: seriesId });
+      if (r && r.ok === true) next = pickSeasonByIndex(r.items, cur.num + 1, cur.base, seriesId);
+    } catch (e) { /* 查不到就只记当前季，检查时再按 num+1 兜底 */ }
+
     all[seriesId] = {
       title: String((meta && meta.title) || ''),
       cover: String((meta && meta.cover) || ''),
@@ -2611,6 +2680,11 @@
       num: cur.num,
       kind: cur.kind || '季',
       at: Date.now(),
+      nextId: next ? next.id : '',
+      nextNum: next ? next.num : cur.num + 1,
+      nextTitle: next ? next.title : '',
+      nextCover: next ? next.cover : '',
+      online: false,
       notifiedNum: old ? old.notifiedNum : 0
     };
     saveReservations(all);
@@ -2626,6 +2700,29 @@
   function isReserved(seriesId) {
     const r = reservations()[seriesId];
     return !!(r && r.num);
+  }
+
+  /**
+   * 真的开播某一季时调用：如果这正是某条预约等来的新季，就把预约销掉。
+   * 用户要求「播放后我的预约自动消失」，而光弹提醒不算完成。
+   */
+  function consumeReservation(seriesId) {
+    if (!seriesId) return false;
+    const all = reservations();
+    let hitKey = null;
+    Object.keys(all).forEach((k) => {
+      const r = all[k];
+      if (r && r.nextId && String(r.nextId) === String(seriesId)) hitKey = k;
+    });
+    if (!hitKey) return false;
+    // 提示用新季名（预约记录里的 title 是当初预约时的旧季）
+    const title = all[hitKey].nextTitle || all[hitKey].title || '';
+    delete all[hitKey];
+    saveReservations(all);
+    toast(`《${title}》已开播，预约完成`);
+    syncReserveBtn();
+    if (home.view === 'mine') renderMine();
+    return true;
   }
 
   /** 检查所有预约：任一剧已上线季号 > 预约时的 num，就返回命中项。 */
@@ -2646,9 +2743,27 @@
         const resp = await api('/series-seasons', { series_id: sid });
         if (resp && resp.ok === true) {
           officialOk = true;
-          const next = pickNextFromOfficial(resp.items, { base: r.base, num: curNum }, sid, r.title);
-          if (next) {
-            found = { seriesId: next.id, title: next.title, num: curNum + 1, cover: next.cover, reserved: r };
+          const items = resp.items || [];
+          // 预约时已经记下下一季 id → 直接看它是否上线（不再靠 num+1 去猜）
+          let target = null;
+          if (r.nextId) {
+            target = items.find((i) => i && String(i.series_id) === String(r.nextId)) || null;
+          }
+          if (!target) target = pickSeasonByIndex(items, curNum + 1, r.base, sid);
+          if (target) {
+            const tNum = Number(target.season_index) || (curNum + 1);
+            // 名字补进记录：老记录没有 nextTitle，列表会退回显示当季
+            all[sid].nextId = String(target.series_id);
+            all[sid].nextNum = tNum;
+            all[sid].nextTitle = target.title;
+            if (target.cover) all[sid].nextCover = target.cover;
+            if (!target.upcoming) {
+              all[sid].online = true;
+              found = { seriesId: String(target.series_id), title: target.title, num: tNum, cover: target.cover, reserved: r };
+            } else {
+              all[sid].online = false;   // 还没上线，只更新名字
+            }
+            saveReservations(all);
           }
         }
       } catch (e) { /* 接口不可用，走搜索兜底 */ }
@@ -2667,7 +2782,9 @@
           }
         } catch (e) { /* 单部查询失败不影响其它 */ }
       }
-      if (found && found.num > (r.notifiedNum || 0)) hits.push(found);
+      // nextId/nextTitle 在上面的官方分支里已经落库（含「待上线」），这里只收集命中项。
+      // 不用 notifiedNum 判断「弹过没有」——弹窗只是提醒，没播放下次打开继续弹。
+      if (found) hits.push(found);
     }
     return hits;
   }
@@ -2678,12 +2795,8 @@
     if (notifyBannerShown || hits.length === 0) return;
     notifyBannerShown = true;
     const h = hits[0];
-    const all = reservations();
-    if (all[h.reserved && h.reserved.seriesId]) {
-      // 用预约记录的 key（不是命中的新季 id）标记已提醒的季号
-      const key = Object.keys(all).find((k) => all[k] && all[k].base === h.reserved.base);
-      if (key) { all[key].notifiedNum = h.num; saveReservations(all); }
-    }
+    // 只弹，不标记：用户没真正播放就关掉页面，下次打开还要再提醒。
+    // 预约的销账放到 playEpisode 里（真的开播了才算完成）。
     const banner = $('seasonNotify');
     if (!banner) return;
     const txt = banner.querySelector('.sn-text');
@@ -2701,11 +2814,9 @@
     if (reserveCheckStarted) return;
     if (Object.keys(reservations()).length === 0) return;
     reserveCheckStarted = true;
-    const lastAt = store.get('mr.reserveCheckAt', 0);
-    if (Date.now() - lastAt < 30 * 60 * 1000) return;
-    store.set('mr.reserveCheckAt', Date.now());
-    // 延迟 2 秒，避开首屏加载与后端冷启动
-    setTimeout(() => { checkReservedSeasons().then(showSeasonNotify).catch(() => {}); }, 2000);
+    // 不再做 30 分钟节流：预约通常只有一两部，每次打开查一次，
+    // 才能保证「没播放 → 下次打开继续提醒」。
+    setTimeout(() => { checkReservedSeasons().then(showSeasonNotify).catch(() => {}); }, 1500);
   }
 
   /* ---------------- 清晰度 ---------------- */
@@ -3639,7 +3750,7 @@
     records.setFavs(fav);
     syncFavBtn();
   });
-  $('reserveBtn').addEventListener('click', () => {
+  $('reserveBtn').addEventListener('click', async () => {
     // 已检测到下一季：直接跳过去播第 1 集（和看完最后一集的「看下一季」同一行为）
     if (detailNext) {
       const next = detailNext;
@@ -3653,7 +3764,7 @@
       cancelReservation(detail.seriesId);
       toast('已取消预约');
     } else {
-      const added = reserveSeason(detail.seriesId, detail.meta);
+      const added = await reserveSeason(detail.seriesId, detail.meta);
       toast(added ? '已预约，下一季上线时首页会提醒你' : '预约失败');
     }
     syncReserveBtn();

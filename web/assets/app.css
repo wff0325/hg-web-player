@@ -818,6 +818,8 @@ html[data-theme="light"] .mh-glow {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .mini-row .s { margin-top: 5px; font-size: 12px; color: var(--muted); }
+/* 预约已上线：副标题转成绿色，和「上线时提醒你」区分开 */
+.mini-row .s.online { color: #3dd68c; font-weight: 600; }
 /* 继续观看进度条 */
 .mini-progress {
   margin-top: 7px; height: 3px; border-radius: 999px; overflow: hidden;
