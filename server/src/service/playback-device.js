@@ -204,17 +204,35 @@ async function registerOnce() {
  */
 async function getPlaybackDevice(renew) {
   if (cached === null) loadCached();          // 重启后先复用磁盘身份
-  // renew（换身份）：必须过冷却期，避免每次空响应都注册一台新设备。
-  // 冷却期内直接返回旧身份（上游空响应多半不是身份问题，换也没用）。
+
   if (renew === true) {
+    // 冷却期内不换：上游空响应多是间歇的，旧身份大概率还能用。
+    // 旧实现这里会抛「换身份冷却中」，并发请求一起抛错 → 整批取址失败。
     if (Date.now() < rotateAfter) {
       if (cached !== null) return cached;
-      throw new Error('换身份冷却中，请稍后重试');
+      // 首次就在冷却里且没有旧身份：继续走注册，不抛错。
+    } else {
+      rotateAfter = Date.now() + ROTATE_COOLDOWN_MS;
+      // 强制注册新身份，但保留旧身份兜底：注册失败就退回旧的，
+      // 不要为了换身份把唯一可用身份弄丢。
+      const old = cached;
+      if (inflight !== null) return inflight;
+      const task = registerOnce().then((id) => {
+        cached = id;
+        retryAfter = 0;
+        inflight = null;
+        return id;
+      }).catch((e) => {
+        retryAfter = Date.now() + 10000;
+        inflight = null;
+        if (old !== null) { cached = old; return old; }  // 回退旧身份
+        throw e;
+      });
+      inflight = task;
+      return task;
     }
-    rotateAfter = Date.now() + ROTATE_COOLDOWN_MS;
-    cached = null;
-    inflight = null;
   }
+
   if (cached !== null) return cached;
   if (Date.now() < retryAfter) throw new Error('匿名设备注册冷却中，请稍后重试');
   if (inflight !== null) return inflight;

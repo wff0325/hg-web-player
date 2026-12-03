@@ -831,6 +831,10 @@ function verifyVideoIv(bufOrStore, track, keyHex, candidates) {
  */
 const VISUAL_ENTRY = new Set([
   'encv', 'hvc1', 'hev1', 'avc1', 'av01', 'mp4v', 'vp08', 'vp09', 'dvav', 'dva1',
+  // 字节跳动私有 H.264 变体：SDK 解密后的 frma 记录的是 bvc1/bvc2/bvc3。
+  // 不认这些类型会让 entryFixedHeader 返回 -1、plainEntryType 判不出原始类型，
+  // 纯 JS 减壳直接放弃 → 回落 ffmpeg（很多机器没装）→ 交付带加密信令的 raw mp4。
+  'bvc1', 'bvc2', 'bvc3',
 ]);
 
 /** 音频样本条目类型（AudioSampleEntry，QuickTime 布局固定头 28 字节）。 */
@@ -1131,6 +1135,7 @@ function plainEntryType(head, entry, sinf) {
     if (b.type === 'hvcC') return 'hvc1';
     if (b.type === 'avcC') return 'avc1';
     if (b.type === 'av1C') return 'av01';
+    if (b.type === 'bvcC') return 'bvc2';   // 字节跳动私有配置盒
     if (b.type === 'esds') return 'mp4a';
   }
   return null;

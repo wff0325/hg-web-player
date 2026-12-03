@@ -1286,8 +1286,9 @@ class Server {
       try {
         file = await Stream.ensureDecrypted(vid, quality, undefined, 'sdk');
       } catch (e) {
-        Log.warn('SDK 播放失败（' + vid + '），回落 App 链路：'
-          + (e && e.message ? e.message : e));
+        // 分别记 SDK 自身的失败原因和回落链路结果：只记后者会掩盖真正的故障源
+        Log.warn('SDK 播放失败（' + vid + '）原因：'
+          + (e && e.message ? e.message : e) + '，回落 App 链路');
         file = await Stream.ensureDecrypted(vid, quality);
       }
     } else {

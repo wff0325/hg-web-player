@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.1",
-  "note": "修复预约同步失效。根因：预约记录的 value 里没有 id/series_id（seriesId 是外层 key），后端 clean() 取不到 sid 把整条过滤掉，上报后 changed=0、云端始终为空；上一轮 v2.6.0 的测试用了带 series_id 的假数据所以没暴露。修复：后端 merge() 把外层 key 作为 fallbackSid 传给 clean()；前端 resvForSync() 给每条预约补 id，syncPushKind/syncPushAll 都走它。实测真实预约结构上报 changed=1、nextId/nextNum/nextTitle/base/num/at/online 字段完整；浏览器端到端拉回后「我的预约」显示正确的下一季《宠上天4》。测试数据已清理，只保留真实 0624 码。"
+  "version": "v2.6.2",
+  "note": "修复实际播放异常的两个根因（日志 17:14-17:30 集中报错）。1) 设备身份换身份并发崩溃：playback-device.getPlaybackDevice(true) 冷却期内 cached 已被清空会抛「换身份冷却中」，并发请求一起抛错导致整批取址失败；改为冷却期内返回旧身份、换身份时保留旧身份直到新身份注册成功（失败则回退）、并发复用同一注册 Promise。2) bytevc2 减壳失败：core/mp4.js 的 VISUAL_ENTRY 缺 bvc1/bvc2/bvc3，SDK 解密后的 frma 原始类型是 bvc2，entryFixedHeader 返回 -1、plainEntryType 判不出，纯 JS 减壳放弃→回落 ffmpeg（本机未安装）→交付带 senc/encv 加密信令的 raw mp4，播放器异常；把 bytevc 系列加入 VISUAL_ENTRY，并在 plainEntryType 子盒推断里加 bvcC→bvc2。另补 SDK 失败原因日志（原来只记回落链路错误，掩盖真正故障源）。实测：4个报错 vid 的 720p 全部减壳成功生成 .play.mp4（无 senc/encv），5个并发 /stream 全 HTTP 200，新日志无 WARN。"
 }
