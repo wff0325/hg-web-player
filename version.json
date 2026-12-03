@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.3",
-  "note": "修复点播被预热失败串扰（用户实测剧集 7713639188150619161）。根因：ensureDecrypted 的 INFLIGHT 只按 vid+quality 做 key，不区分 source；预热走 App 链路、点播走 SDK 链路，两条链路对同一集并发时会互相复用对方的失败 Promise——预热 App 链路的 \"video_tab 未返回 data\" 被点播 SDK 链路复用，日志里出现\"SDK 播放失败原因：video_tab 未返回 data\"这种不可能的组合，实际取址被拖垮。修复：1) INFLIGHT key 加 source 后缀（.sdk），两条链路不串扰；2) 预热改走 SDK 链路（与点播一致），避免用经常失败的 App 链路做预热。实测：预热+点播同一 vid 并发全 HTTP 200，日志零 WARN。"
+  "version": "v2.6.4",
+  "note": "修复私有编码导致的黑屏有声音（用户实测《将门有朵刺骨花》第1集）。根因：字节跳动用私有 FourCC bvc2/bv2C（或 bvc1/bv1C），浏览器不认识这些类型，视频轨解不了但有 AAC 音频轨 → 黑屏有声音、进度正常走。v2.6.2 虽让减壳成功，但写回的仍是私有类型。修复：mp4.js 减壳时把私有 FourCC 标准化 bvc1→hvc1 / bvc2→avc1 / bv1C→hvcC / bv2C→avcC（配置盒结构与标准 avcC/hvcC 完全兼容，只改4字节类型名，盒尺寸与mdat不动）；frma 与配置盒推断也直接返回标准类型。实测该集1080p成品从 bvc2/bv2C 变成 avc1/avcC，浏览器 videoWidth 576×1024、readyState 4、无错误，黑屏消失。"
 }

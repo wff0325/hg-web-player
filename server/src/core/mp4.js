@@ -968,6 +968,13 @@ function strip0(inPath, outPath) {
       patchChunkOffsets(head, stbl, 'co64', 8, delta, moovEnd);
     }
 
+    // ---- 4.5 字节跳动私有编码类型 → 标准类型 ----
+    // 字节用 bvc1/bvc2 和 bv1C/bv2C 这些私有 FourCC，浏览器不认识，
+    // 表现为「有声音、无画面、黑屏」。它们的配置盒结构与标准 avcC/hvcC 完全兼容
+    // （configurationVersion=1、profile/level/SPS 布局一致），只是名字不同，
+    // 所以只改 FourCC 名称即可，盒尺寸与 mdat 都不动。
+    normalizeByteDanceTypes(head, moov);
+
     // ---- 5. 写出：head 跳过移除段 + mdat 负载从源文件流式拷贝 ----
     removals.sort((a, b) => a[0] - b[0]);
     for (let i = 1; i < removals.length; i++) {
@@ -1126,6 +1133,7 @@ function plainEntryType(head, entry, sinf) {
   for (const b of inner) {
     if (b.type === 'frma' && b.size >= 12 && b.headerSize === 8) {
       const f = head.toString('latin1', b.start + 8, b.start + 12);
+      if (BYTE_DANCE_TYPE_MAP[f] !== undefined) return BYTE_DANCE_TYPE_MAP[f];
       if (isPlainEntryType(f)) return f;
     }
   }
@@ -1135,7 +1143,9 @@ function plainEntryType(head, entry, sinf) {
     if (b.type === 'hvcC') return 'hvc1';
     if (b.type === 'avcC') return 'avc1';
     if (b.type === 'av1C') return 'av01';
-    if (b.type === 'bvcC') return 'bvc2';   // 字节跳动私有配置盒
+    // 字节跳动私有配置盒 → 直接写标准类型，别写 bvc2（浏览器不认，会黑屏有声音）
+    if (b.type === 'bv2C' || b.type === 'bvcC') return 'avc1';
+    if (b.type === 'bv1C') return 'hvc1';
     if (b.type === 'esds') return 'mp4a';
   }
   return null;
@@ -1145,6 +1155,47 @@ function plainEntryType(head, entry, sinf) {
 function isPlainEntryType(t) {
   return t !== 'encv' && t !== 'enca'
       && (VISUAL_ENTRY.has(t) || AUDIO_ENTRY.has(t));
+}
+
+/**
+ * 把字节跳动的私有 FourCC 改成浏览器认识的标准类型。
+ * 只改 4 字节类型名，不改盒尺寸、不改 mdat —— 配置盒内容和 avcC/hvcC 完全兼容。
+ * 递归遍历 moov 的子盒，命中后直接写回 head。
+ */
+const BYTE_DANCE_TYPE_MAP = {
+  bvc1: 'hvc1', bvc2: 'avc1', bvc3: 'hvc1',
+  bv1C: 'hvcC', bv2C: 'avcC', bv3C: 'hvcC',
+};
+function normalizeByteDanceTypes(head, box) {
+  if (!box || !box.children) return;
+  for (const c of box.children) {
+    const std = BYTE_DANCE_TYPE_MAP[c.type];
+    if (std !== undefined && c.headerSize === 8) {
+      head.write(std, c.start + 4, 4, 'latin1');
+      c.type = std;   // 同步内存树，避免后续校验再按旧类型判断
+    }
+    if (c.type === 'stsd') {
+      // stsd 的 children 是样本条目（按叶子解析），其配置子盒要单独进去改
+      for (const entry of c.children) {
+        const fh = entryFixedHeader(entry.type);
+        if (fh < 0) continue;
+        // 样本条目自身的 FourCC（bvc2→avc1 等）
+        const es = BYTE_DANCE_TYPE_MAP[entry.type];
+        if (es !== undefined) {
+          head.write(es, entry.start + 4, 4, 'latin1');
+          entry.type = es;
+        }
+        const kids = parseBoxes(ByteView.whole(head), entry.start + 8 + fh, entry.end());
+        for (const k of kids) {
+          const ks = BYTE_DANCE_TYPE_MAP[k.type];
+          if (ks !== undefined && k.headerSize === 8) {
+            head.write(ks, k.start + 4, 4, 'latin1');
+          }
+        }
+      }
+    }
+    normalizeByteDanceTypes(head, c);
+  }
 }
 
 /** 就地修补盒的 32 位尺寸字段；64 位盒直接抛错（放弃剥离）。 */
