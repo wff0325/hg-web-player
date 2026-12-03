@@ -858,7 +858,9 @@ html[data-theme="light"] .mh-glow {
 }
 .ms-row.static { cursor: default; }
 .ms-row:not(.static):hover { background: var(--bg-soft); }
-.ms-val { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+/* nowrap：缓存占用显示成「17.6MB / 200MB」这类较长文案，
+   窄屏下不许折行（折行会把行高撑乱），宁可整体右对齐单行 */
+.ms-val { font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ms-arrow { color: var(--muted); font-size: 16px; line-height: 1; }
 
 /* 多设备同步 */

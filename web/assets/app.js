@@ -248,8 +248,11 @@
     if (!res.ok) throw new Error(data.detail || `请求失败 ${res.status}`);
     return data;
   }
-  const streamUrl = (vid, quality) =>
+  /* series_id 会一起带给后端：后端据此记 vid → series_id 映射，
+     删除观看历史时按剧删缓存就不依赖易被风控的 getEpisodes。 */
+  const streamUrl = (vid, quality, seriesId) =>
     `${API}/stream?vid=${encodeURIComponent(vid)}&quality=${encodeURIComponent(quality)}&api_key=${encodeURIComponent(KEY)}`
+    + (seriesId ? `&series_id=${encodeURIComponent(seriesId)}` : '')
     + (SHARE ? `&sharecode=${encodeURIComponent(SHARE)}` : '');
 
   /* ---------------- 卡片 ---------------- */
@@ -845,6 +848,26 @@
     }
   }
 
+  /* 把该剧**全部分集**记进索引，而不只是看过的那几集。
+     原因：播放时会预热下一集（预载缓存），它从没被「播放」过，
+     旧的 rememberVid 只记当前集，导致删历史时预热的那集缓存残留。
+     后端 getEpisodes 受上游风控影响经常取不到分集列表（实测
+     「App 未返回剧集列表（空 data）」），靠后端补全不可靠，
+     所以这里在前端就把整部剧的 vid 名单存好，删缓存时一次删干净。
+     只在实际播放时记录，避免「只是点开详情没看」也占索引。 */
+  function rememberVidList(seriesId, episodes) {
+    if (!seriesId || !Array.isArray(episodes) || !episodes.length) return;
+    const map = store.get('mr.vids', {});
+    const arr = map[seriesId] || [];
+    const set = new Set(arr);
+    for (const e of episodes) {
+      const v = e && e.vid ? String(e.vid) : '';
+      if (v) set.add(v);
+    }
+    map[seriesId] = Array.from(set).slice(-300);
+    store.set('mr.vids', map);
+  }
+
   /* 删本地记录时同步删后端解密缓存。
      传 series_id 让后端补全该剧全部分集：前端只记得看过的那几集，
      预热提前落盘的下一集缓存不在这里，只按 vid 删会漏。 */
@@ -961,9 +984,13 @@
       try {
         const c = await api('/cache/info', {});
         const mb = Number(c.mb || 0);
-        if (cacheVal) cacheVal.textContent = c.files
-          ? `${mb.toFixed(mb >= 100 ? 0 : 1)} MB · ${c.files} 个`
-          : '暂无缓存';
+        const cap = Number(c.limit_mb || 0);
+        if (!c.files) { if (cacheVal) cacheVal.textContent = '暂无缓存'; return; }
+        // 带上限显示，用户一眼能看出自动清理有没有在起作用
+        if (cacheVal) {
+          const cur = `${mb.toFixed(mb >= 100 ? 0 : 1)}MB`;
+          cacheVal.textContent = cap > 0 ? `${cur} / ${cap}MB` : cur;
+        }
       } catch (e) { if (cacheVal) cacheVal.textContent = '读取失败'; }
     };
     loadCache();
@@ -2063,7 +2090,7 @@
     };
     dynOn(el, 'loadeddata', markReady);
     dynOn(el, 'canplay', markReady);
-    el.src = streamUrl(vid, play.quality);
+    el.src = streamUrl(vid, play.quality, detail.seriesId);
     el.load();
   }
 
@@ -2145,6 +2172,8 @@
     hideNextSeason();
     closePanels();            // 换集时把上一集留着的面板收掉
     rememberVid(detail.seriesId, ep.vid);   // 兜底名单：后端取不到剧集列表时仍能删当前集
+    // 同时把整部剧的 vid 名单记全，保证预热落盘的分集在删缓存时不会漏
+    rememberVidList(detail.seriesId, detail.episodes);
     player.hidden = false;
     document.body.style.overflow = 'hidden';
     history.replaceState(null, '', '#/w/' + detail.seriesId + '/' + play.index);
@@ -2230,7 +2259,7 @@
   async function loadSource(vid, quality, resume, resetRetry) {
     const token = ++loadToken;
     if (resetRetry) netRetry = 0;
-    const url = streamUrl(vid, quality);
+    const url = streamUrl(vid, quality, detail.seriesId);
     const qLabel = quality.toUpperCase();
 
     showHint(`正在准备 ${qLabel} 片源…`);

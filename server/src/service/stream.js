@@ -28,8 +28,20 @@ const Safeguards = require('../core/safeguards');
 const AppSource = require('../service/app-source');
 const Ohg = require('../service/ohg');
 
-/** 默认保留的缓存文件数上限。 */
+/** 默认保留的缓存文件数上限（防大量小文件把目录撑爆）。 */
 const CACHE_MAX_FILES = 20;
+
+/**
+ * 默认缓存总体积上限：200MB。
+ *
+ * 只按文件数限制是不够的——1080p 单集 15~20MB，20 个文件就是 300~400MB，
+ * 用户实测能涨到六七百兆（多档位、多剧叠加）。这里加一条按字节的上限，
+ * 与文件数上限**同时生效**，谁先触发就按谁淘汰。
+ *
+ * 可被环境变量 HONGGUO_CACHE_MAX_MB 或配置 runtime.cache.max_mb 覆盖；
+ * 设为 0 或负数即关闭体积限制（只留文件数限制）。
+ */
+const CACHE_MAX_BYTES = 200 * 1024 * 1024;
 
 /**
  * 刷新缓存文件的「观看时间」（mtime），供 LRU 淘汰使用。
@@ -70,6 +82,91 @@ function cacheDir() {
 
 /** 同键并发去重：同一集并发请求只解密一次。键为 out 路径，值为 Promise<string>。 */
 const INFLIGHT = new Map();
+
+// ==================== vid -> series_id 索引 ====================
+//
+// 缓存文件名只有 vid（`<vid>_<q>.play.mp4`），不含 series_id。
+// 「删除观看历史」要顺手删掉该剧缓存时，只能靠 Client.getEpisodes(sid) 拿分集列表，
+// 但该接口受上游风控影响经常返回空 data（实测 2026-12-03 仍失败）。
+// 拿不到列表 → 补全不出 vid → 缓存一个都删不掉，用户会看到「删了历史缓存还在」。
+//
+// 这里在播放时顺手记下 vid 属于哪部剧，删除时按 series_id 反查，
+// 不再依赖 getEpisodes。索引落盘在缓存目录下，随缓存一起走，不进公开仓库。
+
+const SERIES_INDEX_FILE = '.series-index.json';
+/** 索引条数上限：超出按插入顺序淘汰最旧的，避免文件无限膨胀。 */
+const SERIES_INDEX_MAX = 8000;
+
+let seriesIndex = null;
+let seriesIndexTimer = null;
+
+function seriesIndexPath() {
+  return path.join(cacheDir(), SERIES_INDEX_FILE);
+}
+
+/** 读取索引（首次调用从磁盘载入，之后走内存）。损坏/缺失都从空开始。 */
+function loadSeriesIndex() {
+  if (seriesIndex !== null) return seriesIndex;
+  seriesIndex = Object.create(null);
+  try {
+    const obj = JSON.parse(fs.readFileSync(seriesIndexPath(), 'utf8'));
+    if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+      for (const k of Object.keys(obj)) {
+        const v = String(obj[k] === undefined || obj[k] === null ? '' : obj[k]).trim();
+        // 只接受纯数字 id，防止脏数据污染
+        if (/^\d{1,32}$/.test(k) && /^\d{1,32}$/.test(v)) seriesIndex[k] = v;
+      }
+    }
+  } catch (e) {
+    // 文件不存在或 JSON 损坏：从空索引开始，不影响播放
+  }
+  return seriesIndex;
+}
+
+/** 写盘（防抖 2s，避免每集播放都同步写文件）。失败静默，索引只是加速用途。 */
+function scheduleSaveSeriesIndex() {
+  if (seriesIndexTimer !== null) return;
+  seriesIndexTimer = setTimeout(() => {
+    seriesIndexTimer = null;
+    try {
+      const dir = cacheDir();
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(seriesIndexPath(), JSON.stringify(seriesIndex), 'utf8');
+    } catch (e) {
+      Log.warn('写缓存索引失败：' + errMsg(e));
+    }
+  }, 2000);
+  // 索引写盘不该阻止进程退出
+  if (typeof seriesIndexTimer.unref === 'function') seriesIndexTimer.unref();
+}
+
+/** 记录一条 vid → series_id 映射（播放时调用）。 */
+function recordVidSeries(vid, seriesId) {
+  const v = String(vid === undefined || vid === null ? '' : vid).trim();
+  const s = String(seriesId === undefined || seriesId === null ? '' : seriesId).trim();
+  if (!/^\d{1,32}$/.test(v) || !/^\d{1,32}$/.test(s)) return;
+  const idx = loadSeriesIndex();
+  if (idx[v] === s) return;   // 没变化，不触发写盘
+  idx[v] = s;
+  // 超出上限：按插入顺序删最旧的（JS 对象键顺序即插入顺序）
+  const keys = Object.keys(idx);
+  if (keys.length > SERIES_INDEX_MAX) {
+    for (let i = 0; i < keys.length - SERIES_INDEX_MAX; i++) delete idx[keys[i]];
+  }
+  scheduleSaveSeriesIndex();
+}
+
+/** 反查某部剧在索引里出现过的全部 vid（用于按剧删缓存兜底）。 */
+function vidsOfSeries(seriesId) {
+  const s = String(seriesId === undefined || seriesId === null ? '' : seriesId).trim();
+  if (!/^\d{1,32}$/.test(s)) return [];
+  const idx = loadSeriesIndex();
+  const out = [];
+  for (const k of Object.keys(idx)) {
+    if (idx[k] === s) out.push(k);
+  }
+  return out;
+}
 
 /** 取该集指定清晰度的轨道信息。
  *  priority='low' 仅用于后台预热：取址队列里排在用户点播之后。 */
@@ -862,14 +959,33 @@ async function ensureDecrypted(vid, quality, priority, source) {
  *
  * @returns {number} 被删除的文件数
  */
-function pruneCache(limit) {
-  if (limit === undefined || limit === null) {
-    const v = Log.env('HONGGUO_CACHE_MAX_FILES',
-      Config.num('runtime.cache.max_files', CACHE_MAX_FILES));
-    limit = (typeof v === 'number') ? v : parseInt(String(v).trim(), 10);
-    if (Number.isNaN(limit)) limit = Config.num('runtime.cache.max_files', CACHE_MAX_FILES);
-  }
-  if (limit <= 0) return 0;
+/**
+ * 清理缓存目录：按「体积上限 + 文件数上限」双重约束淘汰最久未看的成品。
+ *
+ * 两个上限**同时生效**，任一被突破就继续删：
+ * - 体积上限：`runtime.cache.max_mb` / 环境变量 `HONGGUO_CACHE_MAX_MB`，默认 200MB；
+ * - 文件数上限：`runtime.cache.max_files` / 环境变量 `HONGGUO_CACHE_MAX_FILES`，默认 20。
+ *
+ * 淘汰顺序：按**最后修改时间**（= 最近观看/落盘时间）倒序保留，最旧的先删。
+ * 每个 `<vid>_<q>` 最多留一个成品（play > out > raw），所以实际删除数会略多于「超出的个数」。
+ *
+ * 至少保留最近 1 个文件：即使单集本身就超过 200MB 也不删它，
+ * 否则会把用户正在看的那一集删掉（LRU 最新 = 正在播）。
+ *
+ * 两种文件不参与清理、也不会被删：
+ * - {@code *.part}：下载临时文件，仍在被写；
+ * - {@code *.enc}：密文临时文件，解密中且 finally 还要用。
+ *
+ * @param {number} [limit] 文件数上限；省略则读配置
+ * @param {number} [maxBytes] 体积上限（字节）；省略则读配置
+ * @returns {number} 被删除的文件数
+ */
+function pruneCache(limit, maxBytes) {
+  const lim = cacheLimits();
+  if (limit === undefined || limit === null) limit = lim.files;
+  if (maxBytes === undefined || maxBytes === null) maxBytes = lim.bytes;
+  // 两个上限都关闭时不做任何清理
+  if (limit <= 0 && maxBytes <= 0) return 0;
 
   const dir = cacheDir();
   // 目录不存在说明还没落过盘，无需清理
@@ -888,29 +1004,47 @@ function pruneCache(limit) {
       let st;
       try { st = fs.statSync(full); } catch (e) { continue; }
       if (!st.isFile()) continue;
-      keepable.push({ p: full, name: n, mtime: st.mtimeMs });
+      keepable.push({ p: full, name: n, mtime: st.mtimeMs, size: st.size });
     }
-    if (keepable.length <= limit) return 0;
 
-    // 最后修改时间倒序：靠前的保留，靠后的（更旧）删除
+    // 最后修改时间倒序：靠前的（最近看的）保留，靠后的（更旧）删除
     keepable.sort((a, b) => b.mtime - a.mtime);
 
+    let kept = 0;
+    let keptBytes = 0;
     let deleted = 0;
+    let freedBytes = 0;
     let failed = 0;
-    for (let i = limit; i < keepable.length; i++) {
-      const victim = keepable[i];
-      try {
-        fs.unlinkSync(victim.p);
-        deleted++;
-      } catch (e) {
-        // 逐个打日志会在 60 个文件时刷屏，这里只累计，末尾汇总一行
-        failed++;
+
+    for (const f of keepable) {
+      // 至少保留最近 1 个（正在播的那集），避免单集超限时把它删掉
+      const overFiles = limit > 0 && kept >= limit;
+      const overBytes = maxBytes > 0 && (keptBytes + f.size) > maxBytes;
+      if (kept > 0 && (overFiles || overBytes)) {
+        try {
+          fs.unlinkSync(f.p);
+          deleted++;
+          freedBytes += f.size;
+        } catch (e) {
+          // 逐个打日志会在几十个文件时刷屏，这里只累计，末尾汇总一行
+          failed++;
+        }
+        continue;
       }
+      kept++;
+      keptBytes += f.size;
     }
+
     if (failed > 0) {
       Log.warn('缓存清理：' + failed + ' 个文件删不掉（被占用或被安全策略拦截），下次会再试');
     }
-    // 正常清理不打印日志（此前每次清理都会向控制台输出一行）
+    // 只有真的删了文件才打一行，方便用户确认「到底清没清」
+    if (deleted > 0) {
+      Log.info('缓存清理：删除 ' + deleted + ' 个文件，释放 '
+        + (freedBytes / 1048576).toFixed(1) + 'MB，现占用 '
+        + (keptBytes / 1048576).toFixed(1) + 'MB / 上限 '
+        + (maxBytes > 0 ? (maxBytes / 1048576).toFixed(0) + 'MB' : '不限'));
+    }
     return deleted;
   } catch (e) {
     // 清理是尽力而为，失败不应影响播放
@@ -926,8 +1060,28 @@ function pruneCache(limit) {
  *
  * @returns {{files:number, bytes:number, freeBytes:number|null}}
  */
+/** 当前生效的缓存上限（字节 / 文件数）。供 pruneCache 与 /cache/info 共用。
+ *  环境变量优先于配置，配置优先于内置常量；<=0 表示该项不限制。 */
+function cacheLimits() {
+  let files = Log.env('HONGGUO_CACHE_MAX_FILES',
+    Config.num('runtime.cache.max_files', CACHE_MAX_FILES));
+  files = (typeof files === 'number') ? files : parseInt(String(files).trim(), 10);
+  if (Number.isNaN(files)) files = Config.num('runtime.cache.max_files', CACHE_MAX_FILES);
+
+  const mbRaw = Log.env('HONGGUO_CACHE_MAX_MB',
+    Config.num('runtime.cache.max_mb', Math.round(CACHE_MAX_BYTES / 1048576)));
+  let mb = (typeof mbRaw === 'number') ? mbRaw : parseInt(String(mbRaw).trim(), 10);
+  if (Number.isNaN(mb)) mb = Math.round(CACHE_MAX_BYTES / 1048576);
+
+  return { files, bytes: mb * 1048576, mb };
+}
+
 function cacheInfo() {
   const result = { files: 0, bytes: 0, freeBytes: null };
+  const lim = cacheLimits();
+  // 上限一并回给前端，用户能直观看到「当前占用 / 上限」，确认自动清理有没有生效
+  result.limitMb = lim.mb > 0 ? lim.mb : 0;
+  result.maxFiles = lim.files > 0 ? lim.files : 0;
   const dir = cacheDir();
   try { result.freeBytes = diskFreeBytes(dir); } catch (e) { /* 忽略 */ }
 
@@ -1116,6 +1270,8 @@ module.exports = {
   keepWindow,
   cacheInfo,
   deleteCached,
+  recordVidSeries,
+  vidsOfSeries,
   diskFreeBytes,
   ffmpegAvailable,
   ffmpegBin,

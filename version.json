@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.6",
-  "note": "修复取址风控拦截 + 1080p 档位算错。(1) 核心修复：上游对 x-medusa/x-gorgon 新增设备风险位校验，带 0x04/0x05 的请求返回 HTTP200 空体（App 链路日志表现为「video_tab 未返回 data」，重试4次全失败）。参考 beilunyang/openhongguo#27 与 Amor5207/lvguo-core#11，把 MEDUSA_DEVICE_FLAGS 从 [0x04,0x05,0,0,0,0,0,0] 清零为全 0；实测 App 兜底链路恢复直接取址成功。(2) 1080p 修复：选流原用 height 当短边，竖屏 1080x1920 的 height=1920 永远大于 1080 被过滤，点 1080p 实际只拿到 540p；改用 min(width,height) 后实测交付 1080x1920。(3) 纠正上一版错误：撤销「点1080p给720p H.264」的跨档降级（同一部剧不该因编码改变档位），选流恢复为只按档位挑；编码兼容交给播放端 videoWidth 兜底。"
+  "version": "v2.6.7",
+  "note": "缓存限制 200MB + 删历史时缓存真正删干净。(1) 体积上限：原来只按「20 个文件」限制，1080p 单集 15-20MB，实际能涨到六七百兆。新增 CACHE_MAX_BYTES=200MB，与文件数上限同时生效，谁先触发按谁淘汰（LRU 保留最近看的，至少保留 1 个避免删掉正在播的）；可用 runtime.cache.max_mb 或 HONGGUO_CACHE_MAX_MB 调整，设 0 关闭。实测灌到 291MB/43 个文件，自动清到 136.7MB/20 个。(2) 删观看历史连带删缓存：原实现靠 Client.getEpisodes 反查该剧分集，但该接口受上游风控经常返回空 data（实测失败），导致只传 series_id 时 deleted=0、缓存全残留。新增 vid→series_id 索引（落盘缓存目录 .series-index.json，随缓存走不发布），播放时记录、删除时反查兜底；前端 streamUrl 带上 series_id，播放时还把整部剧分集名单记进 mr.vids，预热落盘的集不再漏删。实测只传 series_id 也能删掉该剧 2 集、释放 29.1MB，且不影响其它剧。(3) 设置页缓存行改为显示「占用 / 上限」（如 17.6MB / 200MB），用户能直接确认自动清理是否生效。"
 }

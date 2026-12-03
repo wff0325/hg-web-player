@@ -1018,7 +1018,9 @@ class Server {
       m.mb = Math.round((info.bytes / 1048576) * 10) / 10;
       m.free_mb = info.freeBytes === null ? null : Math.round(info.freeBytes / 1048576);
       m.min_free_mb = Config.num('runtime.min_free_mb', 300);
-      m.max_files = Config.num('runtime.cache.max_files', 30);
+      // 上限回给前端：设置页显示「占用 / 上限」，用户能确认自动清理有没有生效
+      m.max_files = info.maxFiles || Config.num('runtime.cache.max_files', 20);
+      m.limit_mb = info.limitMb || 0;
       Res.json(req, res, 200, m);
       return;
     }
@@ -1053,6 +1055,12 @@ class Server {
       // 这里直接补全该剧的全部分集 vid，保证整部剧的缓存一次删干净。
       const sid = q.series_id !== undefined ? String(q.series_id).trim() : '';
       if (!all && sid !== '') {
+        // 兜底①：本地索引里记过的该剧全部 vid。
+        // 播放时 Stream.recordVidSeries 会存映射，即使上游 getEpisodes 挂了也能删干净。
+        for (const v of Stream.vidsOfSeries(sid)) {
+          if (!vids.includes(v)) vids.push(v);
+        }
+        // 兜底②：向 Client 拉分集列表补全（能拉到就多一层保险）
         try {
           const meta = await Client.getEpisodes(sid);
           for (const eObj of Json.optArr(meta.episodes)) {
@@ -1279,6 +1287,11 @@ class Server {
     }
 
     const quality = q.quality !== undefined ? q.quality : 'best';
+    // 记录 vid → series_id：删观看历史时要按剧删缓存，而缓存文件名只有 vid。
+    // 上游 getEpisodes 经常因风控返回空 data，不能只靠它反查分集，
+    // 这里在播放时顺手把映射存下来（前端 streamUrl 会带上 series_id）。
+    const sidHint = q.series_id !== undefined && q.series_id !== null ? String(q.series_id).trim() : '';
+    if (sidHint !== '') Stream.recordVidSeries(vid, sidHint);
     let file;
     // 播放数据源：openhongguo SDK 优先（前端 /episodes 返回的 vid 即 SDK episodeId）。
     // SDK 取址失败时回落旧 App 协议，保证存量链接仍可播。
