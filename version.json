@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.2",
-  "note": "修复实际播放异常的两个根因（日志 17:14-17:30 集中报错）。1) 设备身份换身份并发崩溃：playback-device.getPlaybackDevice(true) 冷却期内 cached 已被清空会抛「换身份冷却中」，并发请求一起抛错导致整批取址失败；改为冷却期内返回旧身份、换身份时保留旧身份直到新身份注册成功（失败则回退）、并发复用同一注册 Promise。2) bytevc2 减壳失败：core/mp4.js 的 VISUAL_ENTRY 缺 bvc1/bvc2/bvc3，SDK 解密后的 frma 原始类型是 bvc2，entryFixedHeader 返回 -1、plainEntryType 判不出，纯 JS 减壳放弃→回落 ffmpeg（本机未安装）→交付带 senc/encv 加密信令的 raw mp4，播放器异常；把 bytevc 系列加入 VISUAL_ENTRY，并在 plainEntryType 子盒推断里加 bvcC→bvc2。另补 SDK 失败原因日志（原来只记回落链路错误，掩盖真正故障源）。实测：4个报错 vid 的 720p 全部减壳成功生成 .play.mp4（无 senc/encv），5个并发 /stream 全 HTTP 200，新日志无 WARN。"
+  "version": "v2.6.3",
+  "note": "修复点播被预热失败串扰（用户实测剧集 7713639188150619161）。根因：ensureDecrypted 的 INFLIGHT 只按 vid+quality 做 key，不区分 source；预热走 App 链路、点播走 SDK 链路，两条链路对同一集并发时会互相复用对方的失败 Promise——预热 App 链路的 \"video_tab 未返回 data\" 被点播 SDK 链路复用，日志里出现\"SDK 播放失败原因：video_tab 未返回 data\"这种不可能的组合，实际取址被拖垮。修复：1) INFLIGHT key 加 source 后缀（.sdk），两条链路不串扰；2) 预热改走 SDK 链路（与点播一致），避免用经常失败的 App 链路做预热。实测：预热+点播同一 vid 并发全 HTTP 200，日志零 WARN。"
 }

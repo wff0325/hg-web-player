@@ -620,7 +620,9 @@ async function prewarmOnce(vid, quality) {
       await Safeguards.sleep(prewarmBackoff(attempt));
     }
     try {
-      return await ensureDecrypted(vid, quality, 'low');
+      // 预热和点播走同一条链路（SDK）：主链路是 SDK，预热用 App 会因
+      // video_tab 空响应频繁失败，既浪费配额又帮不上点播的忙。
+      return await ensureDecrypted(vid, quality, 'low', 'sdk');
     } catch (e) {
       // 还有一次兜底重试，首次失败只是过程，静默；
       // 真正失败由调用方记 WARN，避免点开新剧就刷一行「未完成」。
@@ -749,9 +751,13 @@ async function ensureDecrypted(vid, quality, priority, source) {
     if (r !== null) return r;
   }
 
-  const outKey = p.out;
+  // INFLIGHT 必须按 source 区分：预热走 App 链路、点播走 SDK 链路，
+  // 两条链路对同一 vid+quality 各跑各的。旧实现只按 p.out 做 key，
+  // 点播会复用预热那次失败的 Promise（错误文案 : video_tab 未返回 data，
+  // 明明是 SDK 链路却报 App 的错），导致本该成功的取址跟着一起失败。
+  const outKey = useSdk ? p.out + '.sdk' : p.out;
   const exist = INFLIGHT.get(outKey);
-  if (exist !== undefined) return exist; // 同集并发只解一次
+  if (exist !== undefined) return exist; // 同集同链路并发只解一次
 
   const task = (async () => {
     const again = cachedPath(vid, quality);
