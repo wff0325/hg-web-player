@@ -88,13 +88,27 @@ function qualityToShort(quality) {
   return m ? parseInt(m[1], 10) : 0;
 }
 
-/** 从 SDK streams[] 里挑一档：优先 <= 目标短边的最高档，没有则取最高档。 */
+/** 从 SDK streams[] 里挑一档：优先 <= 目标短边的最高档，没有则取最高档。
+ *
+ *  <p>这里**不按编码挑**：用户点 1080p 就该拿 1080p。同一部剧的不同集
+ *  由上游给不同编码（有的集 H.264、有的集 HEVC），但档位本身是一致的，
+ *  不存在「1080p 那档没有 H.264，所以给你 720p」这种降质适配——
+ *  那是把编码兼容问题甩给了画质，用户会直接察觉画质掉了。
+ *  编码兼容由播放端兜底（见前端 loadSource / trySeamless 的 videoWidth 检测）。
+ */
 function pickSdkStream(streams, quality) {
   const rows = (Array.isArray(streams) ? streams : [])
     .filter((s) => s && typeof s.url === 'string' && s.url !== '')
     .map((s) => ({
       url: s.url,
-      short: Number(s.height || s.width || 0) || parseInt(String(s.definition || ''), 10) || 0,
+      // short 取「短边」：短剧都是竖屏（如 1080x1920），若取 height，
+      // 1080p 档会变成 1920 而永远被 <=1080 过滤掉，用户点 1080p 只拿到 540p。
+      short: (() => {
+        const w = Number(s.width || 0);
+        const h = Number(s.height || 0);
+        if (w > 0 && h > 0) return Math.min(w, h);
+        return h || w || parseInt(String(s.definition || ''), 10) || 0;
+      })(),
       definition: String(s.definition || ''),
       size: Number(s.size || 0),
     }))

@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.5",
-  "note": "修复换集后黑屏（旧缓存命中）。用户反馈第1集能解码、后两集黑屏：根因不是代码，是 v2.6.4 修复前生成的旧 .play.mp4 成品仍带私有 FourCC bvc2，缓存命中直接返回、永不重建。修复：cachedPath 命中 .play.mp4 时扫头部128KB，含 bvc1/bvc2/bv1C/bv2C 就判坏缓存、删除并重新减壳（自愈），同时清掉现存2个坏缓存。实测三集连续播放 videoWidth 均 576×1024、readyState 4、无错误。"
+  "version": "v2.6.6",
+  "note": "修复取址风控拦截 + 1080p 档位算错。(1) 核心修复：上游对 x-medusa/x-gorgon 新增设备风险位校验，带 0x04/0x05 的请求返回 HTTP200 空体（App 链路日志表现为「video_tab 未返回 data」，重试4次全失败）。参考 beilunyang/openhongguo#27 与 Amor5207/lvguo-core#11，把 MEDUSA_DEVICE_FLAGS 从 [0x04,0x05,0,0,0,0,0,0] 清零为全 0；实测 App 兜底链路恢复直接取址成功。(2) 1080p 修复：选流原用 height 当短边，竖屏 1080x1920 的 height=1920 永远大于 1080 被过滤，点 1080p 实际只拿到 540p；改用 min(width,height) 后实测交付 1080x1920。(3) 纠正上一版错误：撤销「点1080p给720p H.264」的跨档降级（同一部剧不该因编码改变档位），选流恢复为只按档位挑；编码兼容交给播放端 videoWidth 兜底。"
 }

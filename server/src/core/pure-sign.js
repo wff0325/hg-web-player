@@ -1189,7 +1189,17 @@ function signPlaybackV5(base, values, body, now, field21) {
 // 下面这一组函数只服务 player/v1 主链路；旧的 preload/v1 与 video_tab
 // 签名保持原样，作为兜底，避免一次性把可用退路全换掉。
 
-const MEDUSA_DEVICE_FLAGS = Buffer.from([0x04, 0x05, 0, 0, 0, 0, 0, 0]);
+// 设备风险标记位（message field 10 + transformed 前缀）。
+//
+// 2026-12-03 修复（参考 beilunyang/openhongguo#27 与 Amor5207/lvguo-core#11）：
+// 上游自 11-02 起对 x-medusa / x-gorgon 增加了「设备风险标记位」校验，
+// 带风险位（0x04 0x05 …）的请求会被风控拦截，表现为 HTTP 200 但响应体为空
+// （App 链路日志里就是「video_tab 未返回 data」）。
+// 老值是 [0x04,0x05,0,0,0,0,0,0]——前两字节正是被标记的可疑设备特征。
+//
+// 清零后即为「无风险位」的干净设备画像。曾用值保留在注释里以便回溯：
+//   const MEDUSA_DEVICE_FLAGS = Buffer.from([0x04, 0x05, 0, 0, 0, 0, 0, 0]);
+const MEDUSA_DEVICE_FLAGS = Buffer.from([0, 0, 0, 0, 0, 0, 0, 0]);
 const MEDUSA_EMULATOR_FLAGS = Buffer.from([0x08, 0, 0, 0, 0, 0, 0, 0]);
 const MEDUSA_INSTALL_ANCHOR = 1795440816000;
 const MEDUSA_ENV_VERSION = 'v04.10.03.04-bugfix';

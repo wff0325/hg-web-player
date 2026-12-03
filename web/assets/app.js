@@ -2103,6 +2103,28 @@
     video.muted = keepMuted;
     video.playbackRate = play.speed;
     hideHint();
+
+    // 无缝换集绕过了 loadSource 的解码兜底：如果这一集是 HEVC(hvc1)，
+    // 浏览器解不了会黑屏有声音（videoWidth 恒为 0）。这里补同样的检测：
+    // 换上来后 4 秒还没有画面就自动降一档重新加载。
+    //
+    // 失效判断不能用 nextPreloadToken（它会被下一次预载改写，导致兜底被
+    // 无辜取消）；这里捕获 loadToken 快照 + 元素身份双重确认。
+    if (play.quality !== '360p') {
+      const tokenAt = loadToken;
+      const elAt = video;
+      setTimeout(() => {
+        if (tokenAt !== loadToken || elAt !== video) return;  // 已换集/换源
+        if (elAt.videoWidth !== 0) return;                    // 有画面，正常
+        if (elAt.readyState < 2) return;                      // 还没解析完，交给 error 分支
+        const lower = lowerQuality(play.quality);
+        toast('这台设备解不了 ' + play.quality.toUpperCase() + '，已降到 ' + lower.toUpperCase());
+        play.quality = lower;
+        store.set('mr.quality', lower);
+        $('qualityBtn').textContent = lower.replace('p', 'P');
+        loadSource(detail.episodes[play.index - 1].vid, lower, elAt.currentTime || 0, true);
+      }, 4000);
+    }
     return true;
   }
 
