@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.4",
-  "note": "修复私有编码导致的黑屏有声音（用户实测《将门有朵刺骨花》第1集）。根因：字节跳动用私有 FourCC bvc2/bv2C（或 bvc1/bv1C），浏览器不认识这些类型，视频轨解不了但有 AAC 音频轨 → 黑屏有声音、进度正常走。v2.6.2 虽让减壳成功，但写回的仍是私有类型。修复：mp4.js 减壳时把私有 FourCC 标准化 bvc1→hvc1 / bvc2→avc1 / bv1C→hvcC / bv2C→avcC（配置盒结构与标准 avcC/hvcC 完全兼容，只改4字节类型名，盒尺寸与mdat不动）；frma 与配置盒推断也直接返回标准类型。实测该集1080p成品从 bvc2/bv2C 变成 avc1/avcC，浏览器 videoWidth 576×1024、readyState 4、无错误，黑屏消失。"
+  "version": "v2.6.5",
+  "note": "修复换集后黑屏（旧缓存命中）。用户反馈第1集能解码、后两集黑屏：根因不是代码，是 v2.6.4 修复前生成的旧 .play.mp4 成品仍带私有 FourCC bvc2，缓存命中直接返回、永不重建。修复：cachedPath 命中 .play.mp4 时扫头部128KB，含 bvc1/bvc2/bv1C/bv2C 就判坏缓存、删除并重新减壳（自愈），同时清掉现存2个坏缓存。实测三集连续播放 videoWidth 均 576×1024、readyState 4、无错误。"
 }

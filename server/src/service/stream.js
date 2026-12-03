@@ -582,11 +582,35 @@ function cachePaths(vid, quality) {
 }
 
 /** 命中缓存则返回可播放文件路径，否则 null。 */
+/** 成品是否含字节跳动私有 FourCC（bvc1/bvc2/bv1C/bv2C）——浏览器不认，会黑屏有声音。
+ *  只扫头部（moov 通常在文件前部），命中就当坏缓存重新减壳。 */
+function hasPrivateCodec(path) {
+  try {
+    const fd = fs.openSync(path, 'r');
+    const size = Math.min(fs.statSync(path).size, 128 * 1024);
+    const head = Buffer.alloc(size);
+    fs.readSync(fd, head, 0, size, 0);
+    fs.closeSync(fd);
+    for (const t of ['bvc1', 'bvc2', 'bv1C', 'bv2C']) {
+      if (head.includes(Buffer.from(t))) return true;
+    }
+  } catch (e) { /* 读不到就当正常，交给后续流程 */ }
+  return false;
+}
+
 function cachedPath(vid, quality) {
   const p = cachePaths(vid, quality);
   for (const c of [p.play, p.out, p.raw]) {
     try {
-      if (fs.existsSync(c) && fs.statSync(c).size > 0) return c;
+      if (fs.existsSync(c) && fs.statSync(c).size > 0) {
+        // 旧版减壳产出的私有类型成品会黑屏（有声音无画面），升级后必须作废重做
+        if (c.endsWith('.play.mp4') && hasPrivateCodec(c)) {
+          Log.warn('成品含私有编码类型，作废重建：' + path.basename(c));
+          try { fs.unlinkSync(c); } catch (e) { /* 忽略 */ }
+          continue;
+        }
+        return c;
+      }
     } catch (e) {
       // 忽略
     }
