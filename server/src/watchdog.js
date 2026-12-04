@@ -20,7 +20,12 @@ const Config = require('./util/config');
 const Log = require('./util/log');
 const Json = require('./util/json');
 const Client = require('./service/client');
-const AppSource = require('./service/app-source');
+// 2026-12-04：巡检必须验「真实播放主链路」，而主链路早在 v2.x 就切到 SDK。
+// 旧巡检用 Client.getEpisodes（App + 官网）+ AppSource.diagnose（App 取址），
+// App 链路被上游风控长期空响应，于是每 30 分钟刷一条「App 与官网分集链路均失败」
+// 「播放链路异常 0/2」——实际上 SDK 播放一直是好的，属于误报。
+const Ohg = require('./service/ohg');
+const OhgData = require('./service/ohg-data');
 const Http = require('./util/http');
 const V5Sync = require('./core/v5-sync');
 
@@ -85,14 +90,15 @@ async function resolveSamples() {
   const out = [];
   for (const s of list) {
     try {
-      const meta = await Client.getEpisodes(s.seriesId);
-      const eps = Json.optArr(meta.episodes);
-      const hit = eps.map((x) => Json.optObj(x))
-        .find((x) => x !== null && Json.optLong(x.index, 0) === s.ep);
+      // 用 SDK 取分集（与前端详情页同一条链路），不再走 Client.getEpisodes
+      // 的 App + 官网兜底——那条链路被风控后只会产生误报。
+      const d = await OhgData.episodes(s.seriesId, 1);
+      const eps = Array.isArray(d.episodes) ? d.episodes : [];
+      const hit = eps.find((x) => x && Number(x.index) === s.ep);
       if (hit === null || hit === undefined) continue;
       out.push({
-        vid: Json.optStr(hit.vid, ''),
-        label: (Json.optStr(meta.title, '') || s.title || s.seriesId) + ' 第' + s.ep + '集',
+        vid: String(hit.vid || ''),
+        label: ((d.meta && d.meta.title) || s.title || s.seriesId) + ' 第' + s.ep + '集',
       });
     } catch (e) {
       out.push({ vid: '', label: s.seriesId + ' 第' + s.ep + '集', error: e.message });
@@ -135,6 +141,35 @@ async function upstreamHints() {
 }
 
 /** 跑一轮巡检，返回 {ok, total, fails, ms}。 */
+/**
+ * 用 SDK 主链路探一次取址（等价于前端点播放时走的路径）。
+ * 返回结构与 AppSource.diagnose 对齐，调用方不用改。
+ */
+async function diagnoseSdk(vid) {
+  const t0 = Date.now();
+  const ms = () => Date.now() - t0;
+  try {
+    const r = await Ohg.resolvePlayback(String(vid));
+    const pb = (r && r.playback) || {};
+    const streams = Array.isArray(pb.streams) ? pb.streams : [];
+    if (streams.length === 0) return { ok: false, error: 'SDK 未返回码流', ms: ms() };
+    if (pb.protected === true && !(r.contentKey && r.contentKey.key)) {
+      return { ok: false, error: 'SDK 未给出内容密钥', ms: ms() };
+    }
+    const top = streams[streams.length - 1];
+    return {
+      ok: true,
+      ms: ms(),
+      result: {
+        definition: String(top.definition || ''),
+        size: Number(top.size || 0),
+      },
+    };
+  } catch (e) {
+    return { ok: false, error: e && e.message ? e.message : String(e), ms: ms() };
+  }
+}
+
 async function round(quiet) {
   const resolved = await resolveSamples();
   if (resolved.error !== null) {
@@ -161,7 +196,7 @@ async function round(quiet) {
         if (!quiet) console.log('  [' + n + '/' + samples.length + '] ✗ ' + s.label + '  ' + s.error);
         continue;
       }
-      const r = await AppSource.diagnose(s.vid, '1080p');
+      const r = await diagnoseSdk(s.vid);
       if (r.ok) {
         if (!quiet) {
           console.log('  [' + n + '/' + samples.length + '] ✓ ' + String(r.ms).padStart(5)

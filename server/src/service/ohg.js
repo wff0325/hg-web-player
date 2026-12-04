@@ -144,7 +144,11 @@ async function callSdk(m, args) {
     return await c[m](...args);
   } catch (e) {
     if (!isAnonymousEmpty(e)) throw e;
-    Log.warn('SDK 匿名响应为空（' + m + '），重建客户端后重试一次');
+    // 这是自动恢复动作，且「新季暂无分集」时每次都会走到，属于正常分支；
+    // 用 INFO + debug 开关，别在控制台刷 WARN 吓人。
+    if (Log.env('HG_STREAM_DEBUG', null) !== null) {
+      Log.info('SDK 匿名响应为空（' + m + '），重建客户端后重试一次');
+    }
     clientPromise = null;
     // 内存缓存里的坏结果（如果有）一并失效
     cache.clear();

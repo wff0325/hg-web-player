@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.8",
-  "note": "修复预约剧上线后点进去报接口异常。(1) 真正根因：新上线的季 getSeries（详情）能拿到，但 listEpisodes（分集）还返回 HTTP200 空体，SDK 抛 anonymous response was empty；旧 detail 用 Promise.all，分集一路失败就把整个 /detail 变成 502，用户从「我的预约」点进去只看到接口异常。修复：ohg-data.detail 对该特定错误降级为空分集（其它错误照旧抛出），详情页正常打开。(2) 前端空分集不再一片空白：epGrid 显示「这一季还没有放出分集，稍后再来看看」，集数标签显示「暂未放出」。(3) SDK 匿名响应为空时自动重建 client 重试一次，并记录 WARN，避免长运行后进程内设备上下文失效导致同类故障。(4) 按 beilunyang/openhongguo#27 用本地 Go 工具链重编 wasm，把 medusaDeviceFlags 从 [0x04,0x05,...] 清零（新旧 wasm 实测均能正常取 getSeries，此项为风控加固，非本次根因）。实测两个新季 /detail 从 502 变 200，浏览器看到友好提示。"
+  "version": "v2.6.9",
+  "note": "修复预约上线横幅跳到 #/d/undefined + 清掉误报日志。(1) undefined 根因：pickNextSeason() 返回对象只有 id 没有 series_id，而 checkReservedSeasons() 读 target.series_id 得到字符串「undefined」，上线横幅拿它 openDetail 就跳到 #/d/undefined 报接口异常（实测灵葫仙缘第二季 7713639188150619161）。修复：pickNextSeason 同时返回 id/series_id；checkReservedSeasons 两种字段名都认并挡掉「undefined」脏值；预约行点击与 openDetail 各加一道防线。(2) 日志降噪：新季暂无分集与 SDK 重建 client 都是正常业务分支，WARN 改为 debug 开关下的 INFO，不再每点一次刷两行。(3) 巡检改走 SDK 主链路：旧 watchdog 用 Client.getEpisodes(App+官网)+AppSource.diagnose，App 链路被风控长期空响应，每 30 分钟误报「App 与官网分集链路均失败」「播放链路异常 0/2」，但真实播放走 SDK 一直是好的。改为 OhgData.episodes + Ohg.resolvePlayback。实测 --check 从 0/2 异常变 2/2 正常 402ms。实测第二季详情正常打开显示 200 集。"
 }

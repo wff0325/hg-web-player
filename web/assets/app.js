@@ -1149,8 +1149,11 @@
       // 预约的是「下一季」：如果它已经上线，直接进新季，别再把用户带到旧季去
       // （用户反馈：上线后从「我的预约」点进去，播的还是前一季）。
       // 预约时已经记下下一季 id → 直接进它；老记录没有才现查
-      let target = { id: r.nextId || r.id, title: r.nextTitle || r.title, cover: r.nextCover || r.cover };
-      if (!r.nextId && r.base && r.num) {
+      // 老记录可能存过字符串 "undefined"（pickNextSeason 少给 series_id 的历史 bug），
+      // 这里认不出来就退回当前季 id，绝不能把 "undefined" 传进 openDetail。
+      const nextId = r.nextId && String(r.nextId) !== 'undefined' ? String(r.nextId) : '';
+      let target = { id: nextId || r.id, title: r.nextTitle || r.title, cover: r.nextCover || r.cover };
+      if (!nextId && r.base && r.num) {
         try {
           const resp = await api('/series-seasons', { series_id: r.id });
           if (resp && resp.ok === true) {
@@ -1158,6 +1161,12 @@
             if (next) target = { id: next.id, title: next.title, cover: next.cover };
           }
         } catch (e) { /* 查不到就进当前季 */ }
+      }
+      // 最后一道防线：任何路径都不许把 undefined 传进 openDetail，
+      // 否则地址栏变成 #/d/undefined、接口报「接口返回异常」。
+      if (!target.id || String(target.id) === 'undefined') {
+        toast('这一季暂时打不开，稍后再试');
+        return;
       }
       openDetail(target.id, target);
     });
@@ -2598,8 +2607,14 @@
       const fromTitle = parseSeason(it.title);
       const index = idx > 0 ? idx : (fromTitle ? fromTitle.num : 0);
       if (index !== want) continue;
+      const sid = String(it.series_id || '');
       return {
-        id: String(it.series_id), title: it.title, cover: it.cover || '',
+        // 同时给 id / series_id 两种名字：下游有的地方读 id（预约落库），
+        // 有的地方读 series_id（上线检查）。只给 id 会让上线横幅拿到
+        // String(undefined) → 点进去变成 #/d/undefined → 接口异常。
+        id: sid,
+        series_id: sid,
+        title: it.title, cover: it.cover || '',
         num: index, upcoming: !!it.upcoming, episodes: Number(it.episode_cnt || 0),
       };
     }
@@ -2957,16 +2972,20 @@
             target = items.find((i) => i && String(i.series_id) === String(r.nextId)) || null;
           }
           if (!target) target = pickNextSeason(items, curNum + 1, sid, true);
-          if (target) {
-            const tNum = Number(target.season_index) || (curNum + 1);
+          // pickNextSeason 返回的对象只有 id，直接读 series_id 会得到
+          // String(undefined)，上线横幅再拿它 openDetail 就是 #/d/undefined。
+          // 这里两种字段名都认，并挡掉脏数据。
+          const nextSid = String((target && (target.series_id || target.id)) || '').trim();
+          if (target && nextSid !== '' && nextSid !== 'undefined') {
+            const tNum = Number(target.num || target.season_index) || (curNum + 1);
             // 名字补进记录：老记录没有 nextTitle，列表会退回显示当季
-            all[sid].nextId = String(target.series_id);
+            all[sid].nextId = nextSid;
             all[sid].nextNum = tNum;
             all[sid].nextTitle = target.title;
             if (target.cover) all[sid].nextCover = target.cover;
             if (!target.upcoming) {
               all[sid].online = true;
-              found = { seriesId: String(target.series_id), title: target.title, num: tNum, cover: target.cover, reserved: r };
+              found = { seriesId: nextSid, title: target.title, num: tNum, cover: target.cover, reserved: r };
             } else {
               all[sid].online = false;   // 还没上线，只更新名字
             }

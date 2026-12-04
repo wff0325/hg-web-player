@@ -326,7 +326,11 @@ async function safeEpisodes(seriesId) {
   } catch (e) {
     const msg = String(e === undefined || e === null ? '' : (e.message || e));
     if (/anonymous response was empty/i.test(msg)) {
-      Log.warn('分集列表暂不可用（' + seriesId + '），详情页按空分集展示');
+      // 新季「有详情、暂无分集」是正常业务状态，不是故障。
+      // 用 INFO 且只在 debug 打开时打，避免每点一次就刷两行 WARN。
+      if (Log.env('HG_STREAM_DEBUG', null) !== null) {
+        Log.info('分集暂未放出（' + seriesId + '），详情页按空分集展示');
+      }
       return [];
     }
     throw e;
