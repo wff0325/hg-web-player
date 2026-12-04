@@ -461,9 +461,19 @@ class Server {
           data = await OhgData.celebrities(); break;
         case 'filter-panel':
           data = await OhgData.filterPanel(String(q.genre || 'short_play')); break;
-        case 'reset-device':
+        case 'reset-device': {
           await Ohg.resetDevice();
-          data = { ok: true, note: '已更换匿名设备' }; break;
+          // 换完设备把新的匿名设备编号回给前端，用户要能看到「换成了哪个」。
+          // SDK 重置后会重新注册并写回 profile，这里直接读档案里的 device_id。
+          let did = '';
+          try {
+            const raw = require('fs').readFileSync(Ohg.profilePath, 'utf8');
+            const p = JSON.parse(raw);
+            did = String(p.device_id_str || p.device_id || '');
+          } catch (e) { /* 读不到编号不影响更换本身 */ }
+          data = { ok: true, note: '已更换匿名设备', device_id: did };
+          break;
+        }
         default:
           Res.fail(req, res, 404, '未知的 SDK 接口：' + sub);
           return true;
@@ -542,6 +552,12 @@ class Server {
       };
       const fail = (name, ms, detail, hint) => {
         push(name, false, ms, detail, hint);
+        // 失败也可能已经落了半成品（下载完成但解密/减壳失败），一并清掉
+        try {
+          if (typeof vidForCleanup === 'string' && vidForCleanup !== '') {
+            Stream.deleteCached([vidForCleanup], false);
+          }
+        } catch (e) { /* 清理失败不影响结论 */ }
         const m = Json.obj();
         m.ok = false; m.total_ms = Date.now() - t0;
         m.steps = steps;
@@ -549,6 +565,8 @@ class Server {
         Res.json(req, res, 200, m);
         return true;
       };
+      // 供 fail 清理用（vid 在解析出分集后才确定）
+      let vidForCleanup = '';
 
       try {
         let vid = q.vid !== undefined ? String(q.vid).trim() : '';
@@ -556,24 +574,40 @@ class Server {
         const ep = Number.parseInt(q.ep !== undefined ? q.ep : '1', 10) || 1;
         const quality = q.quality !== undefined ? String(q.quality) : '1080p';
 
-        // 没指定剧时自动挑一部热门剧：设置页「链路检测」在任何状态下都能用
-        // （新用户没历史、没打开过详情页时也能测）。
+        // 检测要「随机挑一部没看过的剧」，才代表线路真实可用。
+        // 用看过的剧没意义（可能命中本地/服务端缓存，测不出问题）。
+        // 前端会把它最近看过的 series_id 放进 exclude，这里跳过。
         if (vid === '' && sid === '') {
-          try {
-            const rk = await OhgData.rank('hot', 5);
-            const pick = (rk.items || []).find((x) => x && x.series_id);
-            if (pick) sid = String(pick.series_id);
-          } catch (e) { /* 榜单失败就走下面的报错分支 */ }
-          if (sid === '') {
+          const excludeSet = new Set(
+            String(q.exclude !== undefined ? q.exclude : '')
+              .split(',').map((s) => s.trim()).filter((s) => /^\d{1,32}$/.test(s)),
+          );
+          const boards = ['hot', 'recommend', 'new', 'ranklist_hot_play_sc'];
+          let picked = '';
+          // 依次试几个榜单，每个榜单随机取一部不在 exclude 里的剧
+          for (const b of boards) {
+            try {
+              const rk = await OhgData.rank(b, 40);
+              const pool = (rk.items || [])
+                .filter((x) => x && x.series_id && !excludeSet.has(String(x.series_id)));
+              if (pool.length > 0) {
+                const pick = pool[Math.floor(Math.random() * pool.length)];
+                picked = String(pick.series_id);
+                break;
+              }
+            } catch (e) { /* 这个榜单不可用，换下一个 */ }
+          }
+          if (picked === '') {
             const m = Json.obj();
             m.ok = false;
             m.total_ms = Date.now() - t0;
             m.steps = steps;
             m.failed_at = '选择样本';
-            m.error = '暂无可检测的剧（榜单不可用），请先打开任意短剧再试';
+            m.error = '暂无可检测的剧（榜单不可用）';
             Res.json(req, res, 200, m);
             return;
           }
+          sid = picked;
         }
 
         // ① 剧集详情
@@ -615,6 +649,7 @@ class Server {
           Res.json(req, res, 200, m);
           return;
         }
+        vidForCleanup = vid;   // 后续任何一步失败，都按这个 vid 清掉半成品
 
         // ③ SDK 取址（含内容密钥）
         const t1 = Date.now();
@@ -650,12 +685,21 @@ class Server {
           isPlay ? '已生成可播 mp4' : '仅得到解密原文件（减壳未成功，可能黑屏/无声）',
           isPlay ? null : '本机未装 ffmpeg 且纯 JS 减壳不适用，播放可能异常');
 
+        // 检测用随机剧，测完把它刚生成的缓存删掉，别为了自检白占磁盘。
+        // 只删这一个 vid 的成品，不影响用户真实观看的其它剧。
+        let cleaned = 0;
+        try {
+          const del = Stream.deleteCached([vid], false);
+          cleaned = del.deleted;
+        } catch (e) { /* 清理失败不影响检测结论 */ }
+
         const m = Json.obj();
         m.ok = steps.every((s) => s.ok === true);
         m.total_ms = Date.now() - t0;
         m.steps = steps;
         m.vid = vid;
         m.file = require('path').basename(file || '');
+        m.cleaned = cleaned;
         Res.json(req, res, 200, m);
       } catch (e) {
         const m = Json.obj();

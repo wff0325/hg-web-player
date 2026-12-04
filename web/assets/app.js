@@ -952,7 +952,7 @@
           <span>更换播放设备</span><span class="ms-arrow">›</span>
         </button>
         <button class="ms-row" id="diagBtn">
-          <span>播放链路检测</span><span class="ms-val" id="diagVal">检测播放每一步</span><span class="ms-arrow">›</span>
+          <span>播放链路检测</span><span class="ms-val" id="diagVal"></span><span class="ms-arrow">›</span>
         </button>
         <div class="ms-diag" id="diagBox" hidden></div>
         <button class="ms-row" id="versionRow"><span>版本与更新</span><span class="ms-val" id="verVal">—</span><span class="ms-arrow">›</span></button>
@@ -1036,10 +1036,14 @@
         if (val) val.textContent = '更换中…';
         toast('正在更换播放设备…');
         try {
-          await api('/sdk/reset-device', {});
-          toast('已更换播放设备，可重新播放试试');
+          const r = await api('/sdk/reset-device', {});
+          const did = r && r.device_id ? String(r.device_id) : '';
+          // 用户要看「换成了哪个编号」，不只一句「成功」
+          toast(did
+            ? `已更换播放设备：${did}`
+            : '已更换播放设备，可重新播放试试', 2600);
         } catch (e) {
-          toast('更换失败：' + (e.message || '未知错误'));
+          toast('更换失败：' + (e.message || '未知错误'), 2600);
         }
         if (val) val.textContent = old;
         rd.disabled = false;
@@ -1056,14 +1060,11 @@
         const val = $('diagVal');
         if (val) val.textContent = '检测中…';
         if (box) { box.hidden = false; box.innerHTML = '<div class="ms-diag-line">正在检测，请稍候…</div>'; }
-        // 优先用当前打开的剧，否则用最近观看记录，再否则让后端自动挑热门
-        let sid = detail && detail.seriesId ? String(detail.seriesId) : '';
-        if (!sid) {
-          const h = records.history();
-          const keys = Object.keys(h).sort((a, b) => (h[b].ts || 0) - (h[a].ts || 0));
-          if (keys.length) sid = keys[0];
-        }
-        const params = sid ? { series_id: sid, ep: 1 } : { vid: '' };
+        // 检测必须是「随机一部没看过的剧」——看过的可能命中缓存，测不出真实线路。
+        // 把最近看过的 id 作为 exclude 传给后端，让它跳过。
+        const h = records.history();
+        const exclude = Object.keys(h).slice(0, 30).join(',');
+        const params = exclude ? { exclude } : {};
         let r = null;
         try {
           r = await api('/diagnose', params);
