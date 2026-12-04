@@ -185,10 +185,32 @@ const CACHE_TTL = {
   person: 5 * 60e3, personWorks: 5 * 60e3, listDanmaku: 5 * 60e3,
 };
 const NO_CACHE = new Set(['resolvePlayback', 'resetDevice']);
-const cache = new Map();        // key -> { at, value }
+const cache = new Map();        // key -> { at, value, size }
 const inflight = new Map();     // key -> Promise
 let cacheHits = 0;
 let cacheMisses = 0;
+
+/**
+ * 缓存体积上限（内存与磁盘共用）。
+ *
+ * 只限条数是不够的：getSeriesBatch 一条就可能包含几十部剧的完整详情（几 MB），
+ * 500 条累积下来磁盘 ohg-cache.json 会涨到近百兆（实测 86MB）。
+ * 这里按估算字节数淘汰，最旧的先走；可用 runtime.sdk_cache_max_mb 调整。
+ */
+const CACHE_MAX_ENTRIES = 500;
+function cacheMaxBytes() {
+  const mb = Number(Config.num('runtime.sdk_cache_max_mb', 24));
+  return (Number.isFinite(mb) && mb > 0 ? mb : 24) * 1048576;
+}
+/** 估算一条缓存值占用的字节数（JSON 序列化长度，够用且稳定）。 */
+function approxSize(v) {
+  try {
+    return JSON.stringify(v).length;
+  } catch (e) {
+    return 1024;   // 无法序列化时按 1KB 粗估，避免统计失真
+  }
+}
+let cacheBytes = 0;
 
 /* ---------------- 磁盘缓存（冷启动提速） ----------------
  * 榜单/分类/批量详情这些首页数据分钟级不变，且每次进程重启都要重新拉，
@@ -224,7 +246,9 @@ function diskLoad() {
       if (!row || typeof row.k !== 'string' || !row.v) continue;
       if (typeof row.t !== 'number' || now - row.t >= ttl) continue; // 磁盘过期
       // 恢复进内存时把 at 记为 now，让内存 TTL 重新计时；磁盘 TTL 已在上行把关。
-      cache.set(row.k, { at: now, value: row.v });
+      const sz = approxSize(row.v);
+      cache.set(row.k, { at: now, value: row.v, size: sz });
+      cacheBytes += sz;
       diskEntries++;
     }
     if (rows.length) Log.info('SDK 磁盘缓存已加载 ' + diskEntries + ' 条（首页冷启动可直接命中）');
@@ -240,17 +264,28 @@ function diskFlush() {
   diskDirty = false;
   try {
     const now = Date.now();
+    const maxBytes = cacheMaxBytes();
     const entries = [];
+    let bytes = 0;
+    // 按写入顺序（旧→新）遍历，先收集再按体积从旧往新截断，
+    // 保证落盘文件不超过上限（内存已限，这里是双保险，防止重启前堆量）。
     for (const [k, hit] of cache) {
       const m = k.split(':', 1)[0];
       if (!CACHE_TTL[m] || NO_CACHE.has(m)) continue;
-      entries.push({ k, t: now, v: hit.value });
+      entries.push({ k, t: now, v: hit.value, s: hit.size || 0 });
+      bytes += hit.size || 0;
     }
+    let from = 0;
+    while (from < entries.length - 1 && bytes > maxBytes) {
+      bytes -= entries[from].s;
+      from++;
+    }
+    const kept = entries.slice(from).map((e) => ({ k: e.k, t: e.t, v: e.v }));
     fs.mkdirSync(path.dirname(DISK_CACHE), { recursive: true });
     const tmp = DISK_CACHE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ saved_at: now, entries }));
+    fs.writeFileSync(tmp, JSON.stringify({ saved_at: now, entries: kept }));
     fs.renameSync(tmp, DISK_CACHE);
-    diskEntries = entries.length;
+    diskEntries = kept.length;
     diskSaveCount++;
   } catch (e) {
     Log.warn('SDK 磁盘缓存落盘失败（忽略）：' + (e && e.message ? e.message : e));
@@ -280,12 +315,21 @@ function cacheGet(key, ttl) {
 }
 
 function cachePut(key, value) {
-  cache.set(key, { at: Date.now(), value });
-  // 上限 500 条，超出淘汰最旧
-  if (cache.size > 500) {
-    const oldest = cache.keys().next().value;
-    cache.delete(oldest);
+  const size = approxSize(value);
+  const old = cache.get(key);
+  if (old) cacheBytes -= old.size || 0;
+  cache.set(key, { at: Date.now(), value, size });
+  cacheBytes += size;
+  // 双重上限：条数 500 + 体积（默认 24MB）。任一超出就从最旧的开始淘汰，
+  // 但至少留 1 条，避免单条超大把缓存清空。
+  const maxBytes = cacheMaxBytes();
+  while (cache.size > 1 && (cache.size > CACHE_MAX_ENTRIES || cacheBytes > maxBytes)) {
+    const k = cache.keys().next().value;
+    const v = cache.get(k);
+    cacheBytes -= (v && v.size) || 0;
+    cache.delete(k);
   }
+  if (cacheBytes < 0) cacheBytes = 0;
   // 只有声明 TTL 的方法才落盘；resolvePlayback 等敏感数据不碰磁盘
   const m = key.split(':', 1)[0];
   if (CACHE_TTL[m] && !NO_CACHE.has(m)) scheduleDiskFlush();

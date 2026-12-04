@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.18",
-  "note": "多设备同步引导重做 + 恢复被回退的弹窗改动。(1) 同步引导：未开启时明确三步——第一次用随便起一个码（或点「生成」）点开启；其它设备填同一个码点开启即自动同步；同步内容为观看进度/收藏/预约，这个码只是分组用不是账号密码。新增「生成」按钮一键随机码（去掉易混 l/o/0/1），占位改「起个同步码，如 mycode123」。已开启后状态只显示「已开启」、输入框只读、隐藏生成按钮、说明改为「这个码是 XXX，其它设备填同一个码点开启即可互通」。(2) 恢复事故：v2.6.15/16 的「设备弹窗、链路检测弹窗、toast 移到 player 外并改深色 HUD」曾被意外回退成 v2.6.14 内容（v2.6.17 又把回退内容推了上去）。本次已从 v2.6.16 提交基线完整恢复：index.html 含 devDialog/diagDialog、toast 在 player 外；app.js 含 openDevDialog/bindDiagDialog；app.css 含深色 HUD toast；server.js 含 /sdk/device-info 与 /diagnose。已逐项核对并用 GitHub blob API 验证远端内容。"
+  "version": "v2.6.19",
+  "note": "SDK 缓存加体积上限，修复 ohg-cache.json 无限膨胀。根因：内存缓存只限 500 条、不限体积，而 getSeriesBatch 一条就可能含几十部剧的完整详情（数 MB），累积后磁盘 ohg-cache.json 实测涨到 86MB。修复：内存缓存改为「条数 500 + 体积（默认 24MB）」双重上限，超出从最旧淘汰且至少保留 1 条；磁盘写盘按体积从旧到新截断，加载时也计入体积统计；新增配置 runtime.sdk_cache_max_mb 可调。清理了现存 86MB 旧缓存，重启后重新积累实测仅 0.1MB。"
 }
