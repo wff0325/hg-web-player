@@ -151,10 +151,19 @@ async function sync(webDir) {
   const listed = await listTree(sha);
 
   const rels = [];
+  // 跳过日志默认静默：每次更新都会跳过 apk / config.js / 说明文档等固定几项，
+  // 打出来像在「下载安装包」，用户会误以为更新在拉 APK。设 HG_SYNC_DEBUG=1 才看。
+  const dbg = Log.env('HG_SYNC_DEBUG', null) !== null;
   for (const f of listed) {
-    if (isSkipped(f)) { Log.info('web-sync 跳过安装包 ' + f); continue; }
+    if (isSkipped(f)) {
+      if (dbg) Log.info('web-sync 跳过安装包 ' + f);
+      continue;
+    }
     const s = safeRel(f);
-    if (s === null) { Log.info('web-sync 跳过 ' + f); continue; }
+    if (s === null) {
+      if (dbg) Log.info('web-sync 跳过 ' + f);
+      continue;
+    }
     rels.push(s);
   }
   if (rels.length === 0) throw new Error('仓库里没有可同步的文件');
