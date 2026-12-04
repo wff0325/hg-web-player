@@ -1157,12 +1157,31 @@ html[data-theme="light"] .mh-glow {
 .toast {
   /* fixed + 高 z-index：原来用 absolute，定位基准是最近的定位祖先，
      「我的」页滚动到设置区时 toast 会跑到可视区外，用户以为「点了没提示」。
-     改成 fixed 后无论页面滚到哪里、在哪一层容器里，都显示在视口固定位置。 */
-  position: fixed; left: 50%; bottom: 22%; transform: translateX(-50%);
+     改成 fixed 后无论页面滚到哪里、在哪一层容器里，都显示在视口固定位置。
+
+     视觉与顶部「更新/预约」横幅保持同一套语言：卡片色 + 1px 边框 + 大阴影 +
+     12px 圆角，明暗主题自动跟随（原来写死 rgba(0,0,0,.82) 黑块，和界面不搭）。 */
+  position: fixed; left: 50%; bottom: calc(92px + var(--safe-bottom));
+  transform: translateX(-50%);
   z-index: 9999;
-  background: rgba(0,0,0,.82); color: #fff; font-size: 13px;
-  padding: 9px 14px; border-radius: 10px; max-width: 78vw; text-align: center;
+  /* 深色半透明 HUD（不跟随明暗主题）：浅色主题下用卡片白会叠在白色设置卡上
+     糊成一片、显脏；深底白字在任何背景上都清晰，是轻提示的通用做法。 */
+  background: rgba(20, 20, 28, .94);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, .10);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .30);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  font-size: 13px; line-height: 1.4;
+  padding: 10px 18px; border-radius: 14px;
+  max-width: min(80vw, 420px); text-align: center;
   pointer-events: none;
+  animation: toast-in .18s ease-out;
+}
+.toast[hidden] { display: none; }
+@keyframes toast-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(6px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 .player.idle .player-top, .player.idle .player-bottom { opacity: 0; }
 .player.idle { cursor: none; }

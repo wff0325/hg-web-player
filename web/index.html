@@ -219,8 +219,12 @@
     <div class="ep-sheet-grid" id="epSheetGrid"></div>
   </div>
   <div class="next-season" id="nextSeasonBox" hidden></div>
-  <div class="toast" id="toast" hidden></div>
 </section>
+
+<!-- 全局提示必须放在 #player 外面：放在播放器里时，用户在「我的」等页面
+     （#player 处于 hidden）点按钮，toast 会跟着父容器一起不可见，
+     表现为「点了没有任何提示」。 -->
+<div class="toast" id="toast" hidden></div>
 
 <div class="update-banner" id="updateBanner" hidden>
   <span class="ub-text">发现新版本，刷新即可使用</span>

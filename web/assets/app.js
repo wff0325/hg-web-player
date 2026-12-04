@@ -2099,6 +2099,10 @@
   function toast(msg, ms = 1800) {
     const t = $('toast');
     t.textContent = msg; t.hidden = false;
+    // 同一个元素反复显示时 CSS 动画不会自动重播，手动重置一次，保证每次都有淡入
+    t.style.animation = 'none';
+    void t.offsetWidth;        // 强制重排，让下面的动画重新开始
+    t.style.animation = '';
     clearTimeout(t._timer);
     t._timer = setTimeout(() => { t.hidden = true; }, ms);
   }
