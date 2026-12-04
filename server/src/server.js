@@ -461,17 +461,6 @@ class Server {
           data = await OhgData.celebrities(); break;
         case 'filter-panel':
           data = await OhgData.filterPanel(String(q.genre || 'short_play')); break;
-        case 'device-info': {
-          // 读取当前匿名设备编号，供「更换播放设备」弹窗显示「当前设备」。
-          let did = '';
-          try {
-            const raw = require('fs').readFileSync(Ohg.profilePath, 'utf8');
-            const p = JSON.parse(raw);
-            did = String(p.device_id_str || p.device_id || '');
-          } catch (e) { /* 档案还没生成时返回空 */ }
-          data = { ok: true, device_id: did };
-          break;
-        }
         case 'reset-device': {
           await Ohg.resetDevice();
           // 换完设备把新的匿名设备编号回给前端，用户要能看到「换成了哪个」。

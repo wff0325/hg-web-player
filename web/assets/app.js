@@ -937,10 +937,11 @@
           </div>
           <div class="ms-sync-body" id="syncBody">
             <input id="syncCodeInput" class="ms-sync-input" type="text" maxlength="32"
-              placeholder="输入同步码（4-32位字母数字）" autocomplete="off" spellcheck="false">
+              placeholder="起个同步码，如 mycode123" autocomplete="off" spellcheck="false">
+            <button class="ms-sync-gen" id="syncGenBtn" type="button" title="随机生成一个">生成</button>
             <button class="ms-sync-btn" id="syncEnableBtn">开启</button>
           </div>
-          <div class="ms-sync-tip" id="syncTip">手机 / 平板 / 电脑填同一个同步码，观看进度自动同步</div>
+          <div class="ms-sync-tip" id="syncTip"></div>
         </div>
         <button class="ms-row" id="cacheRow">
           <span>播放缓存</span><span class="ms-val" id="cacheVal">读取中…</span>
@@ -954,6 +955,7 @@
         <button class="ms-row" id="diagBtn">
           <span>播放链路检测</span><span class="ms-val" id="diagVal"></span><span class="ms-arrow">›</span>
         </button>
+        <div class="ms-diag" id="diagBox" hidden></div>
         <button class="ms-row" id="versionRow"><span>版本与更新</span><span class="ms-val" id="verVal">—</span><span class="ms-arrow">›</span></button>
       </div>`;
     const reserveList = wrap.querySelector('#reserveList');
@@ -1024,11 +1026,79 @@
     if (verRow) verRow.addEventListener('click', openVersionDialog);
 
     const rd = $('resetDeviceBtn');
-    if (rd) rd.addEventListener('click', openDevDialog);
+    if (rd) {
+      rd.addEventListener('click', async () => {
+        if (rd.disabled) return;
+        rd.disabled = true;
+        // 点击立刻给反馈：换设备要重新注册匿名身份，接口有几百毫秒到数秒，
+        // 期间不给提示用户会以为按钮坏了。
+        const val = rd.querySelector('.ms-arrow');
+        const old = val ? val.textContent : '';
+        if (val) val.textContent = '更换中…';
+        toast('正在更换播放设备…');
+        try {
+          const r = await api('/sdk/reset-device', {});
+          const did = r && r.device_id ? String(r.device_id) : '';
+          // 用户要看「换成了哪个编号」，不只一句「成功」
+          toast(did
+            ? `已更换播放设备：${did}`
+            : '已更换播放设备，可重新播放试试', 2600);
+        } catch (e) {
+          toast('更换失败：' + (e.message || '未知错误'), 2600);
+        }
+        if (val) val.textContent = old;
+        rd.disabled = false;
+      });
+    }
     // 播放链路检测：逐段跑「详情→分集→取址→解密→减壳」，把每一步结果摊开，
     // 哪一环坏了直接看得到，不用再靠猜。
     const dg = $('diagBtn');
-    if (dg) dg.addEventListener('click', openDiagDialog);
+    if (dg) {
+      dg.addEventListener('click', async () => {
+        if (dg.dataset.busy === '1') return;
+        dg.dataset.busy = '1';
+        const box = $('diagBox');
+        const val = $('diagVal');
+        if (val) val.textContent = '检测中…';
+        if (box) { box.hidden = false; box.innerHTML = '<div class="ms-diag-line">正在检测，请稍候…</div>'; }
+        // 检测必须是「随机一部没看过的剧」——看过的可能命中缓存，测不出真实线路。
+        // 把最近看过的 id 作为 exclude 传给后端，让它跳过。
+        const h = records.history();
+        const exclude = Object.keys(h).slice(0, 30).join(',');
+        const params = exclude ? { exclude } : {};
+        let r = null;
+        try {
+          r = await api('/diagnose', params);
+        } catch (e) {
+          if (box) box.innerHTML = `<div class="ms-diag-line bad">检测请求失败：${esc(e.message || e)}</div>`;
+          if (val) val.textContent = '检测失败';
+          dg.dataset.busy = '0';
+          return;
+        }
+        const steps = (r && r.steps) || [];
+        if (!steps.length) {
+          const why = (r && r.error) || '没有可检测的剧，先随便打开一部短剧再试';
+          if (box) box.innerHTML = `<div class="ms-diag-line bad">${esc(why)}</div>`;
+          if (val) val.textContent = '无可检测剧';
+          dg.dataset.busy = '0';
+          return;
+        }
+        const html = steps.map((s) => {
+          const cls = s.ok ? 'ok' : 'bad';
+          const mark = s.ok ? '✓' : '✗';
+          const ms = s.ms ? ` <span class="ms-diag-ms">${s.ms}ms</span>` : '';
+          const detail = s.detail ? ` <span class="ms-diag-detail">${esc(s.detail)}</span>` : '';
+          const hint = s.hint ? `<div class="ms-diag-hint">→ ${esc(s.hint)}</div>` : '';
+          return `<div class="ms-diag-line ${cls}"><b>${mark} ${esc(s.step)}</b>${ms}${detail}${hint}</div>`;
+        }).join('');
+        const head = r.ok
+          ? `<div class="ms-diag-head ok">链路正常 · 全程 ${r.total_ms}ms</div>`
+          : `<div class="ms-diag-head bad">在「${esc(r.failed_at || '未知')}」这一步失败</div>`;
+        if (box) box.innerHTML = head + html;
+        if (val) val.textContent = r.ok ? '链路正常' : '发现问题';
+        dg.dataset.busy = '0';
+      });
+    }
     const cc = $('clearCacheBtn');
     if (cc) {
       cc.addEventListener('click', async () => {
@@ -1192,17 +1262,20 @@
   function bindSyncSettings() {
     const box = $('syncBox'), state = $('syncState'), body = $('syncBody');
     const input = $('syncCodeInput'), enable = $('syncEnableBtn'), tip = $('syncTip');
+    const gen = $('syncGenBtn');
     if (!box || !state || !body || !input || !enable || !tip) return;
-    const code = syncCode();
 
     const paint = () => {
       const c = syncCode();
       if (c) {
-        state.textContent = '已开启 · ' + c;
+        state.textContent = '已开启';
         state.className = 'ms-sync-state on';
         input.value = c;
+        input.readOnly = true;          // 已开启时码固定，避免误改后对不上
+        if (gen) gen.hidden = true;
         enable.textContent = '关闭';
-        tip.innerHTML = '本机进度会自动同步到其它填同一码的设备 · '
+        tip.innerHTML = '这个码是 <b>' + esc(c) + '</b>。在其它设备上填同一个码点「开启」，'
+          + '观看进度、收藏、预约就会自动互通。<br>'
           + '<button class="ms-sync-link" id="syncNowBtn">立即同步</button> · '
           + '<button class="ms-sync-link danger" id="syncClearBtn">清除云端进度</button>';
         const nowBtn = $('syncNowBtn');
@@ -1226,10 +1299,27 @@
         state.textContent = '未开启';
         state.className = 'ms-sync-state';
         enable.textContent = '开启';
-        tip.textContent = '手机 / 平板 / 电脑填同一个同步码，观看进度自动同步';
+        input.readOnly = false;
+        if (gen) gen.hidden = false;
+        // 第一次用最容易懵：讲清楚「码是你自己起的」+「两步走」+「同步哪些数据」
+        tip.innerHTML = '<b>第一次用：</b>随便起一个码（或点「生成」），点「开启」。<br>'
+          + '<b>其它设备：</b>填同一个码点「开启」，就会自动同步。<br>'
+          + '同步内容：观看进度、收藏、预约。这个码只是分组用的，不是账号密码，别忘了。';
       }
     };
     paint();
+
+    // 一键生成好记的随机码，省得用户自己想（很多人卡在「输什么」）
+    if (gen) {
+      gen.addEventListener('click', () => {
+        if (syncCode()) return;   // 已开启不处理
+        const chars = 'abcdefghijkmnpqrstuvwxyz23456789';   // 去掉易混的 l/o/0/1
+        let out = 'sync-';
+        for (let i = 0; i < 8; i++) out += chars[Math.floor(Math.random() * chars.length)];
+        input.value = out;
+        input.focus();
+      });
+    }
 
     enable.addEventListener('click', async () => {
       const c = syncCode();
@@ -4195,156 +4285,6 @@
     });
   }
 
-  /** 播放链路检测弹窗：与「版本与更新」同一套交互，点开单独显示结果。 */
-  function openDiagDialog() {
-    const dlg = $('diagDialog');
-    if (!dlg) return;
-    dlg.hidden = false;
-    const note = $('diagDlgNote'), box = $('diagDlgResult'), doBtn = $('diagDlgDo');
-    if (note) note.textContent = '会随机挑一部你没看过的剧，从取详情到能播放逐步检测；检测完自动清掉缓存。';
-    if (box) { box.hidden = true; box.innerHTML = ''; }
-    if (doBtn) { doBtn.disabled = false; doBtn.textContent = '开始检测'; doBtn.dataset.done = '0'; }
-  }
-  function closeDiagDialog() {
-    const dlg = $('diagDialog');
-    if (dlg) dlg.hidden = true;
-  }
-  function bindDiagDialog() {
-    const dlg = $('diagDialog');
-    if (!dlg) return;
-    const close = $('diagDlgClose'), cancel = $('diagDlgCancel'), doBtn = $('diagDlgDo');
-    if (close) close.addEventListener('click', closeDiagDialog);
-    if (cancel) cancel.addEventListener('click', closeDiagDialog);
-    dlg.addEventListener('click', (e) => { if (e.target === dlg) closeDiagDialog(); });
-    if (!doBtn) return;
-    doBtn.addEventListener('click', async () => {
-      // 检测完按钮变「完成」，此时点击只关闭，不再重跑
-      if (doBtn.dataset.done === '1') { closeDiagDialog(); return; }
-      if (doBtn.disabled) return;
-      doBtn.disabled = true;
-      doBtn.textContent = '检测中…';
-      const note = $('diagDlgNote'), box = $('diagDlgResult');
-      if (note) note.textContent = '正在随机挑选一部没看过的剧并逐步检测…';
-      if (box) { box.hidden = false; box.innerHTML = '<div class="ms-diag-line">检测中，请稍候…</div>'; }
-
-      // 随机一部没看过的剧：最近看过的 id 作为 exclude 传给后端跳过
-      const h = records.history();
-      const exclude = Object.keys(h).slice(0, 30).join(',');
-      const params = exclude ? { exclude } : {};
-      let r = null;
-      try {
-        r = await api('/diagnose', params);
-      } catch (e) {
-        if (box) box.innerHTML = `<div class="ms-diag-line bad">检测请求失败：${esc(e.message || e)}</div>`;
-        if (note) note.textContent = '检测请求失败，可稍后重试。';
-        doBtn.textContent = '重试';
-        doBtn.disabled = false;
-        return;
-      }
-      const steps = (r && r.steps) || [];
-      if (!steps.length) {
-        const why = (r && r.error) || '没有可检测的剧，先随便打开一部短剧再试';
-        if (box) box.innerHTML = `<div class="ms-diag-line bad">${esc(why)}</div>`;
-        if (note) note.textContent = '暂无可用样本。';
-        doBtn.textContent = '重试';
-        doBtn.disabled = false;
-        return;
-      }
-      const html = steps.map((s) => {
-        const cls = s.ok ? 'ok' : 'bad';
-        const mark = s.ok ? '✓' : '✗';
-        const ms = s.ms ? ` <span class="ms-diag-ms">${s.ms}ms</span>` : '';
-        const detail = s.detail ? ` <span class="ms-diag-detail">${esc(s.detail)}</span>` : '';
-        const hint = s.hint ? `<div class="ms-diag-hint">→ ${esc(s.hint)}</div>` : '';
-        return `<div class="ms-diag-line ${cls}"><b>${mark} ${esc(s.step)}</b>${ms}${detail}${hint}</div>`;
-      }).join('');
-      const head = r.ok
-        ? `<div class="ms-diag-head ok">链路正常 · 全程 ${r.total_ms}ms</div>`
-        : `<div class="ms-diag-head bad">在「${esc(r.failed_at || '未知')}」这一步失败</div>`;
-      if (box) box.innerHTML = head + html;
-      if (note) note.textContent = r.ok
-        ? '线路正常，可以放心播放。检测产生的缓存已自动清理。'
-        : '已定位到出错环节，按上面的提示处理即可。';
-      const val = $('diagVal');
-      if (val) val.textContent = r.ok ? '链路正常' : '发现问题';
-      doBtn.textContent = '完成';
-      doBtn.disabled = false;
-      doBtn.dataset.done = '1';
-    });
-  }
-
-  /** 更换播放设备弹窗：和「版本与更新」同一套交互，点开单独显示，
-   *  显示当前设备编号、更换后的编号，用户主动点「开始更换」才执行。 */
-  async function openDevDialog() {
-    const dlg = $('devDialog');
-    if (!dlg) return;
-    dlg.hidden = false;
-    const cur = $('devDlgCurrent'), next = $('devDlgNext'), note = $('devDlgNote');
-    const doBtn = $('devDlgDo');
-    if (cur) cur.textContent = '读取中…';
-    if (next) next.textContent = '—';
-    if (note) note.textContent = '遇到播放异常时可更换匿名设备身份，等同于换一台新设备重新请求。';
-    if (doBtn) {
-      doBtn.disabled = false;
-      doBtn.textContent = '开始更换';
-      doBtn.dataset.done = '0';   // 重置：重新打开时按钮回到「开始更换」
-    }
-    try {
-      const r = await api('/sdk/device-info', {});
-      if (cur) cur.textContent = (r && r.device_id) || '未知';
-    } catch (e) {
-      if (cur) cur.textContent = '读取失败';
-    }
-  }
-  function closeDevDialog() {
-    const dlg = $('devDialog');
-    if (dlg) dlg.hidden = true;
-  }
-  function bindDevDialog() {
-    const dlg = $('devDialog');
-    if (!dlg) return;
-    const close = $('devDlgClose'), cancel = $('devDlgCancel'), doBtn = $('devDlgDo');
-    if (close) close.addEventListener('click', closeDevDialog);
-    if (cancel) cancel.addEventListener('click', closeDevDialog);
-    dlg.addEventListener('click', (e) => { if (e.target === dlg) closeDevDialog(); });
-    if (!doBtn) return;
-    doBtn.addEventListener('click', async () => {
-      // 已经换完了：这个按钮此刻是「完成」，点它只负责关掉弹窗，
-      // 绝不能再触发一次更换（否则用户点「完成」又换了个新身份）。
-      if (doBtn.dataset.done === '1') {
-        closeDevDialog();
-        return;
-      }
-      if (doBtn.disabled) return;
-      doBtn.disabled = true;
-      doBtn.textContent = '更换中…';
-      const next = $('devDlgNext'), note = $('devDlgNote');
-      if (note) note.textContent = '正在重新注册匿名设备…';
-      try {
-        const r = await api('/sdk/reset-device', {});
-        let did = r && r.device_id ? String(r.device_id) : '';
-        // 连续快速更换时，重置接口偶尔还没拿到新编号，这里补读一次当前档案
-        if (!did) {
-          try {
-            const info = await api('/sdk/device-info', {});
-            did = info && info.device_id ? String(info.device_id) : '';
-          } catch (e2) { /* 补读失败就显示「已更换」 */ }
-        }
-        if (next) next.textContent = did || '已更换';
-        if (note) note.textContent = did
-          ? '已成功更换，可重新播放试试。'
-          : '已更换，可重新播放试试。';
-        doBtn.textContent = '完成';
-        doBtn.disabled = false;
-        doBtn.dataset.done = '1';   // 标记完成：下次点击是关闭，不是再换
-      } catch (e) {
-        if (note) note.textContent = '更换失败：' + (e.message || '未知错误');
-        doBtn.textContent = '重试';
-        doBtn.disabled = false;
-      }
-    });
-  }
-
   /** 版本弹窗：设置区「版本」行点开，显示当前版本并可检查/安装更新。 */
   function openVersionDialog() {
     const dlg = $('verDialog');
@@ -4404,8 +4344,6 @@
     if (CFG.BRAND) { document.title = CFG.BRAND; $('brandText').textContent = CFG.BRAND; }
     bindUpdateBanner();
     bindVersionDialog();
-    bindDevDialog();
-    bindDiagDialog();
     startVersionWatch();
     bootTheme();
     await refreshClientConfig(true);

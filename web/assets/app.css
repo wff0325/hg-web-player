@@ -884,6 +884,15 @@ html[data-theme="light"] .mh-glow {
   background: var(--accent); color: #fff; font-size: 13px; font-weight: 600; cursor: pointer;
 }
 .ms-sync-btn:disabled { opacity: .55; cursor: default; }
+/* 「生成」按钮：次要操作，弱化成描边，避免和主按钮「开启」抢注意力 */
+.ms-sync-gen {
+  flex: 0 0 auto; padding: 0 12px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--bg-soft); color: var(--text);
+  font-size: 12.5px; cursor: pointer;
+}
+.ms-sync-gen:hover { border-color: rgba(255,45,85,.45); color: var(--accent); }
+.ms-sync-gen[hidden] { display: none; }
+.ms-sync-tip b { color: var(--text); font-weight: 600; }
 .ms-sync-tip { margin-top: 8px; font-size: 11.5px; line-height: 1.6; color: var(--muted); }
 .ms-sync-link {
   border: 0; background: none; padding: 0; color: var(--accent);
