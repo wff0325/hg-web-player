@@ -951,6 +951,10 @@
         <button class="ms-row" id="resetDeviceBtn">
           <span>更换播放设备</span><span class="ms-arrow">›</span>
         </button>
+        <button class="ms-row" id="diagBtn">
+          <span>播放链路检测</span><span class="ms-val" id="diagVal">检测播放每一步</span><span class="ms-arrow">›</span>
+        </button>
+        <div class="ms-diag" id="diagBox" hidden></div>
         <button class="ms-row" id="versionRow"><span>版本与更新</span><span class="ms-val" id="verVal">—</span><span class="ms-arrow">›</span></button>
       </div>`;
     const reserveList = wrap.querySelector('#reserveList');
@@ -1023,12 +1027,74 @@
     const rd = $('resetDeviceBtn');
     if (rd) {
       rd.addEventListener('click', async () => {
+        if (rd.disabled) return;
         rd.disabled = true;
+        // 点击立刻给反馈：换设备要重新注册匿名身份，接口有几百毫秒到数秒，
+        // 期间不给提示用户会以为按钮坏了。
+        const val = rd.querySelector('.ms-arrow');
+        const old = val ? val.textContent : '';
+        if (val) val.textContent = '更换中…';
+        toast('正在更换播放设备…');
         try {
           await api('/sdk/reset-device', {});
           toast('已更换播放设备，可重新播放试试');
-        } catch (e) { toast('更换失败：' + (e.message || '未知错误')); }
+        } catch (e) {
+          toast('更换失败：' + (e.message || '未知错误'));
+        }
+        if (val) val.textContent = old;
         rd.disabled = false;
+      });
+    }
+    // 播放链路检测：逐段跑「详情→分集→取址→解密→减壳」，把每一步结果摊开，
+    // 哪一环坏了直接看得到，不用再靠猜。
+    const dg = $('diagBtn');
+    if (dg) {
+      dg.addEventListener('click', async () => {
+        if (dg.dataset.busy === '1') return;
+        dg.dataset.busy = '1';
+        const box = $('diagBox');
+        const val = $('diagVal');
+        if (val) val.textContent = '检测中…';
+        if (box) { box.hidden = false; box.innerHTML = '<div class="ms-diag-line">正在检测，请稍候…</div>'; }
+        // 优先用当前打开的剧，否则用最近观看记录，再否则让后端自动挑热门
+        let sid = detail && detail.seriesId ? String(detail.seriesId) : '';
+        if (!sid) {
+          const h = records.history();
+          const keys = Object.keys(h).sort((a, b) => (h[b].ts || 0) - (h[a].ts || 0));
+          if (keys.length) sid = keys[0];
+        }
+        const params = sid ? { series_id: sid, ep: 1 } : { vid: '' };
+        let r = null;
+        try {
+          r = await api('/diagnose', params);
+        } catch (e) {
+          if (box) box.innerHTML = `<div class="ms-diag-line bad">检测请求失败：${esc(e.message || e)}</div>`;
+          if (val) val.textContent = '检测失败';
+          dg.dataset.busy = '0';
+          return;
+        }
+        const steps = (r && r.steps) || [];
+        if (!steps.length) {
+          const why = (r && r.error) || '没有可检测的剧，先随便打开一部短剧再试';
+          if (box) box.innerHTML = `<div class="ms-diag-line bad">${esc(why)}</div>`;
+          if (val) val.textContent = '无可检测剧';
+          dg.dataset.busy = '0';
+          return;
+        }
+        const html = steps.map((s) => {
+          const cls = s.ok ? 'ok' : 'bad';
+          const mark = s.ok ? '✓' : '✗';
+          const ms = s.ms ? ` <span class="ms-diag-ms">${s.ms}ms</span>` : '';
+          const detail = s.detail ? ` <span class="ms-diag-detail">${esc(s.detail)}</span>` : '';
+          const hint = s.hint ? `<div class="ms-diag-hint">→ ${esc(s.hint)}</div>` : '';
+          return `<div class="ms-diag-line ${cls}"><b>${mark} ${esc(s.step)}</b>${ms}${detail}${hint}</div>`;
+        }).join('');
+        const head = r.ok
+          ? `<div class="ms-diag-head ok">链路正常 · 全程 ${r.total_ms}ms</div>`
+          : `<div class="ms-diag-head bad">在「${esc(r.failed_at || '未知')}」这一步失败</div>`;
+        if (box) box.innerHTML = head + html;
+        if (val) val.textContent = r.ok ? '链路正常' : '发现问题';
+        dg.dataset.busy = '0';
       });
     }
     const cc = $('clearCacheBtn');

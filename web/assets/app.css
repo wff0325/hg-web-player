@@ -893,6 +893,19 @@ html[data-theme="light"] .mh-glow {
 .ms-sync-link:disabled { opacity: .5; cursor: default; }
 #versionRow .ms-val { margin-left: auto; }
 
+/* 播放链路检测结果 */
+.ms-diag { padding: 10px 14px 14px; border-top: 1px solid var(--line); font-size: 12.5px; }
+.ms-diag[hidden] { display: none; }
+.ms-diag-head { font-weight: 600; margin-bottom: 8px; }
+.ms-diag-head.ok { color: #22c55e; }
+.ms-diag-head.bad { color: #ef4444; }
+.ms-diag-line { line-height: 1.6; padding: 3px 0; color: var(--text); }
+.ms-diag-line.ok b { color: #22c55e; }
+.ms-diag-line.bad b { color: #ef4444; }
+.ms-diag-ms { color: var(--muted); }
+.ms-diag-detail { color: var(--muted); }
+.ms-diag-hint { color: var(--muted); font-size: 12px; padding-left: 14px; }
+
 /* 版本与更新弹窗 */
 .dlg-mask {
   position: fixed; inset: 0; z-index: 200;
@@ -1142,9 +1155,14 @@ html[data-theme="light"] .mh-glow {
 }
 .ep-sheet-grid .ep.playing { background: var(--accent); }
 .toast {
-  position: absolute; left: 50%; bottom: 22%; transform: translateX(-50%);
-  background: rgba(0,0,0,.78); color: #fff; font-size: 13px;
+  /* fixed + 高 z-index：原来用 absolute，定位基准是最近的定位祖先，
+     「我的」页滚动到设置区时 toast 会跑到可视区外，用户以为「点了没提示」。
+     改成 fixed 后无论页面滚到哪里、在哪一层容器里，都显示在视口固定位置。 */
+  position: fixed; left: 50%; bottom: 22%; transform: translateX(-50%);
+  z-index: 9999;
+  background: rgba(0,0,0,.82); color: #fff; font-size: 13px;
   padding: 9px 14px; border-radius: 10px; max-width: 78vw; text-align: center;
+  pointer-events: none;
 }
 .player.idle .player-top, .player.idle .player-bottom { opacity: 0; }
 .player.idle { cursor: none; }

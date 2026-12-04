@@ -522,6 +522,151 @@ class Server {
       return;
     }
 
+    /**
+     * 链路分步自检：/diagnose?series_id=&ep=1 或 /diagnose?vid=
+     *
+     * 逐段检测「剧集详情 → 分集列表 → SDK 取址 → 下载解密 → 减壳成品」，
+     * 每段给出 ok/耗时/错误原因。设置页「链路检测」按钮用它定位到底哪一环坏了，
+     * 不用再靠猜。任一段失败就停在该段，并给出可执行的建议。
+     */
+    if (method === 'GET' && pathname === '/diagnose') {
+      const steps = [];
+      const t0 = Date.now();
+      const push = (name, ok, ms, detail, hint) => {
+        const s = Json.obj();
+        s.step = name; s.ok = ok === true; s.ms = ms;
+        if (detail !== undefined && detail !== null) s.detail = String(detail);
+        if (hint !== undefined && hint !== null) s.hint = String(hint);
+        steps.push(s);
+        return s.ok;
+      };
+      const fail = (name, ms, detail, hint) => {
+        push(name, false, ms, detail, hint);
+        const m = Json.obj();
+        m.ok = false; m.total_ms = Date.now() - t0;
+        m.steps = steps;
+        m.failed_at = name;
+        Res.json(req, res, 200, m);
+        return true;
+      };
+
+      try {
+        let vid = q.vid !== undefined ? String(q.vid).trim() : '';
+        let sid = q.series_id !== undefined ? String(q.series_id).trim() : '';
+        const ep = Number.parseInt(q.ep !== undefined ? q.ep : '1', 10) || 1;
+        const quality = q.quality !== undefined ? String(q.quality) : '1080p';
+
+        // 没指定剧时自动挑一部热门剧：设置页「链路检测」在任何状态下都能用
+        // （新用户没历史、没打开过详情页时也能测）。
+        if (vid === '' && sid === '') {
+          try {
+            const rk = await OhgData.rank('hot', 5);
+            const pick = (rk.items || []).find((x) => x && x.series_id);
+            if (pick) sid = String(pick.series_id);
+          } catch (e) { /* 榜单失败就走下面的报错分支 */ }
+          if (sid === '') {
+            const m = Json.obj();
+            m.ok = false;
+            m.total_ms = Date.now() - t0;
+            m.steps = steps;
+            m.failed_at = '选择样本';
+            m.error = '暂无可检测的剧（榜单不可用），请先打开任意短剧再试';
+            Res.json(req, res, 200, m);
+            return;
+          }
+        }
+
+        // ① 剧集详情
+        let meta = null;
+        if (sid !== '') {
+          const ts = Date.now();
+          try {
+            meta = await OhgData.detail(sid);
+            push('剧集详情', true, Date.now() - ts,
+              (meta.meta && meta.meta.title) || '', null);
+          } catch (e) {
+            return fail('剧集详情', Date.now() - ts, e && e.message ? e.message : e,
+              'SDK 拿不到这部剧的详情；确认 series_id 是否正确，或上游该剧已下架');
+          }
+        } else if (vid === '') {
+          Res.fail(req, res, 400, '需 vid 或 series_id');
+          return;
+        }
+
+        // ② 分集列表（有 series_id 才查；直接给 vid 则跳过）
+        if (meta !== null) {
+          const eps = Array.isArray(meta.episodes) ? meta.episodes : [];
+          const ts = Date.now();
+          if (eps.length === 0) {
+            push('分集列表', false, Date.now() - ts, '0 集',
+              '详情有、分集为空：这一季还没放出分集（常见于刚上线/待上线季），不是故障');
+          } else {
+            const hit = eps.find((x) => x && Number(x.index) === ep) || eps[0];
+            vid = String((hit && hit.vid) || '');
+            push('分集列表', true, Date.now() - ts, eps.length + ' 集，取第 ' + (hit ? hit.index : 1) + ' 集', null);
+          }
+        }
+        if (vid === '') {
+          // 分集为空时上面已经记了一条失败步骤，这里直接收尾，避免重复同名步骤
+          const m = Json.obj();
+          m.ok = false; m.total_ms = Date.now() - t0;
+          m.steps = steps;
+          m.failed_at = '分集列表';
+          Res.json(req, res, 200, m);
+          return;
+        }
+
+        // ③ SDK 取址（含内容密钥）
+        const t1 = Date.now();
+        let track = null;
+        try {
+          track = await Stream.sdkTrack(vid, quality);
+        } catch (e) {
+          return fail('取址（SDK）', Date.now() - t1, e && e.message ? e.message : e,
+            'SDK 取不到播放直链；常见是上游风控或该集未上线，可先点「更换播放设备」再试');
+        }
+        if (track === null || !track.url) {
+          return fail('取址（SDK）', Date.now() - t1, '未返回直链',
+            '该集可能未上线或受地区/版权限制');
+        }
+        push('取址（SDK）', true, Date.now() - t1,
+          (track.definition || quality) + ' / ' + (track.encrypt ? '加密' : '明文'), null);
+
+        // ④ 下载解密 + 减壳（走真实播放同一条 ensureDecrypted）
+        const t2 = Date.now();
+        let file = null;
+        try {
+          file = await Stream.ensureDecrypted(vid, quality, 'high', 'sdk');
+        } catch (e) {
+          return fail('下载解密', Date.now() - t2, e && e.message ? e.message : e,
+            '下载或解密失败；检查网络与磁盘空间，或上游密钥异常');
+        }
+        const fsMod = require('fs');
+        let sizeMb = 0;
+        try { sizeMb = Math.round(fsMod.statSync(file).size / 1048576 * 10) / 10; } catch (e) { /* 忽略 */ }
+        const isPlay = /\.play\.mp4$/.test(file);
+        push('下载解密', true, Date.now() - t2, sizeMb + 'MB', null);
+        push('减壳成品', isPlay, 0,
+          isPlay ? '已生成可播 mp4' : '仅得到解密原文件（减壳未成功，可能黑屏/无声）',
+          isPlay ? null : '本机未装 ffmpeg 且纯 JS 减壳不适用，播放可能异常');
+
+        const m = Json.obj();
+        m.ok = steps.every((s) => s.ok === true);
+        m.total_ms = Date.now() - t0;
+        m.steps = steps;
+        m.vid = vid;
+        m.file = require('path').basename(file || '');
+        Res.json(req, res, 200, m);
+      } catch (e) {
+        const m = Json.obj();
+        m.ok = false; m.total_ms = Date.now() - t0;
+        m.steps = steps;
+        m.error = e && e.message ? e.message : String(e);
+        Res.json(req, res, 200, m);
+      }
+      return;
+    }
+
     if (method === 'GET' && pathname === '/version') {
       const m = Json.obj();
       m.ok = true;
