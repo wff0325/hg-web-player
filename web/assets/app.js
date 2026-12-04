@@ -1149,26 +1149,30 @@
       // 预约的是「下一季」：如果它已经上线，直接进新季，别再把用户带到旧季去
       // （用户反馈：上线后从「我的预约」点进去，播的还是前一季）。
       // 预约时已经记下下一季 id → 直接进它；老记录没有才现查
-      // 老记录可能存过字符串 "undefined"（pickNextSeason 少给 series_id 的历史 bug），
-      // 这里认不出来就退回当前季 id，绝不能把 "undefined" 传进 openDetail。
-      const nextId = r.nextId && String(r.nextId) !== 'undefined' ? String(r.nextId) : '';
-      let target = { id: nextId || r.id, title: r.nextTitle || r.title, cover: r.nextCover || r.cover };
-      if (!nextId && r.base && r.num) {
+      // 和详情页「全季」用同一套权威数据：实时查 /series-seasons，按季号取
+      // 预约的那一季（r.num+1），用返回的真实 series_id 跳转。
+      // 绝不能信本地存的 r.nextId——旧版本把它错存成过 undefined，
+      // 也错存成过当前季 id（第一季），点第二季就跳回第一季。
+      let target = { id: r.nextId, title: r.nextTitle || r.title, cover: r.nextCover || r.cover };
+      if (r.base && r.num) {
         try {
           const resp = await api('/series-seasons', { series_id: r.id });
           if (resp && resp.ok === true) {
+            // pickNextSeason 内部会跳过 sid 本身，保证拿到的是下一季而非当前季
             const next = pickNextSeason(resp.items, r.num + 1, r.id, true);
-            if (next) target = { id: next.id, title: next.title, cover: next.cover };
+            if (next && next.id) {
+              target = { id: next.id, title: next.title, cover: next.cover };
+            }
           }
-        } catch (e) { /* 查不到就进当前季 */ }
+        } catch (e) { /* 接口暂时不可用，退回本地记录 */ }
       }
-      // 最后一道防线：任何路径都不许把 undefined 传进 openDetail，
-      // 否则地址栏变成 #/d/undefined、接口报「接口返回异常」。
-      if (!target.id || String(target.id) === 'undefined') {
+      // 最后两道防线：既不接受 undefined，也不接受「跳回当前季」。
+      const tid = String(target.id || '');
+      if (tid === '' || tid === 'undefined' || tid === String(r.id)) {
         toast('这一季暂时打不开，稍后再试');
         return;
       }
-      openDetail(target.id, target);
+      openDetail(tid, target);
     });
     return node;
   }
@@ -2966,10 +2970,15 @@
         const resp = await api('/series-seasons', { series_id: sid });
         if (resp && resp.ok === true) {
           const items = resp.items || [];
-          // 预约时已经记下下一季 id → 直接看它是否上线（不再靠 num+1 去猜）
+          // 预约时已经记下下一季 id → 直接看它是否上线（不再靠 num+1 去猜）。
+          //
+          // 关键：items 里**也包含当前季**。旧版本曾把 nextId 错存成当前季 id
+          // （第一季），这里若不加排除就会匹配到第一季、写回 nextId=第一季，
+          // 用户从「我的预约」点第二季就跳回第一季。必须跳过 sid 本身。
           let target = null;
-          if (r.nextId) {
-            target = items.find((i) => i && String(i.series_id) === String(r.nextId)) || null;
+          if (r.nextId && String(r.nextId) !== 'undefined') {
+            target = items.find((i) => i && String(i.series_id) === String(r.nextId)
+              && String(i.series_id) !== String(sid)) || null;
           }
           if (!target) target = pickNextSeason(items, curNum + 1, sid, true);
           // pickNextSeason 返回的对象只有 id，直接读 series_id 会得到

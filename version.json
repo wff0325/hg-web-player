@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.9",
-  "note": "修复预约上线横幅跳到 #/d/undefined + 清掉误报日志。(1) undefined 根因：pickNextSeason() 返回对象只有 id 没有 series_id，而 checkReservedSeasons() 读 target.series_id 得到字符串「undefined」，上线横幅拿它 openDetail 就跳到 #/d/undefined 报接口异常（实测灵葫仙缘第二季 7713639188150619161）。修复：pickNextSeason 同时返回 id/series_id；checkReservedSeasons 两种字段名都认并挡掉「undefined」脏值；预约行点击与 openDetail 各加一道防线。(2) 日志降噪：新季暂无分集与 SDK 重建 client 都是正常业务分支，WARN 改为 debug 开关下的 INFO，不再每点一次刷两行。(3) 巡检改走 SDK 主链路：旧 watchdog 用 Client.getEpisodes(App+官网)+AppSource.diagnose，App 链路被风控长期空响应，每 30 分钟误报「App 与官网分集链路均失败」「播放链路异常 0/2」，但真实播放走 SDK 一直是好的。改为 OhgData.episodes + Ohg.resolvePlayback。实测 --check 从 0/2 异常变 2/2 正常 402ms。实测第二季详情正常打开显示 200 集。"
+  "version": "v2.6.10",
+  "note": "修复预约第二季点开跳回第一季。根因：/series-seasons 的 items 里也包含当前季（第一季），旧版本曾把预约记录的 nextId 错存成当前季 id；checkReservedSeasons 上线检查时 if(r.nextId) 直接 items.find 就匹配到第一季，把 nextId 又写回第一季，于是从「我的预约」点第二季就跳回第一季。修复：(1) checkReservedSeasons 的 find 排除 sid 本身，找不到就用 pickNextSeason 按季号重取；(2) 预约行点击改为实时查 /series-seasons（与详情页全季同一权威数据源），用 pickNextSeason 拿真实下一季 id，不再信本地存的 nextId；并挡住 undefined 与「跳回当前季」两种情况。用灵葫仙缘真实全季数据验证：坏数据自愈与点击跳转均得到第二季 7713639188150619161（非第一季）。"
 }
