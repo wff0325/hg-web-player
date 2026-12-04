@@ -2624,13 +2624,16 @@
       const fromTitle = parseSeason(it.title);
       const index = idx > 0 ? idx : (fromTitle ? fromTitle.num : 0);
       if (index !== want) continue;
-      const sid = String(it.series_id || '');
+      // 注意：这里绝不能叫 sid——函数参数已经有一个 sid（当前季 id），
+      // 同名 const 会触发 "Cannot access 'sid' before initialization"（TDZ），
+      // 导致 pickNextSeason 每次调用都抛错，预约/连播/上线检查全部失效。
+      const nextSid = String(it.series_id || '');
       return {
         // 同时给 id / series_id 两种名字：下游有的地方读 id（预约落库），
         // 有的地方读 series_id（上线检查）。只给 id 会让上线横幅拿到
         // String(undefined) → 点进去变成 #/d/undefined → 接口异常。
-        id: sid,
-        series_id: sid,
+        id: nextSid,
+        series_id: nextSid,
         title: it.title, cover: it.cover || '',
         num: index, upcoming: !!it.upcoming, episodes: Number(it.episode_cnt || 0),
       };
@@ -3049,7 +3052,15 @@
     reserveCheckStarted = true;
     // 不再做 30 分钟节流：预约通常只有一两部，每次打开查一次，
     // 才能保证「没播放 → 下次打开继续提醒」。
-    setTimeout(() => { checkReservedSeasons().then(showSeasonNotify).catch(() => {}); }, 1500);
+    setTimeout(() => {
+      checkReservedSeasons().then((hits) => {
+        // 检查会更新每条预约的 online/nextTitle/nextNum（与全季接口一致）。
+        // 若此刻正停在「我的」页，重渲染一次让列表显示「已上线 · 点开直接看」，
+        // 而不是停留在打开页面时的旧状态。
+        if (home.view === 'mine') renderMine();
+        showSeasonNotify(hits);
+      }).catch(() => { /* 接口抖动不影响页面 */ });
+    }, 1500);
   }
 
   /* ---------------- 清晰度 ---------------- */
