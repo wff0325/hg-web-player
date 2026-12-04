@@ -9,6 +9,7 @@
  * 所有函数返回普通对象（不是 Json.obj 包装），由 server.js 决定如何落地。
  */
 const Ohg = require('./ohg');
+const Log = require('../util/log');
 
 /* ---------------- 通用转换 ---------------- */
 
@@ -308,10 +309,34 @@ async function newReleases(query) {
 
 /* ---------------- 详情 / 分集 / 弹幕 / 全季 ---------------- */
 
+/**
+ * 取分集列表，但对「上游明确返回空体」做降级。
+ *
+ * 2026-12-04：预约的下一季刚上线时，详情页（getSeries）能拿到，
+ * 但分集接口（listEpisodes）还返回 HTTP 200 空体，SDK 抛
+ * "anonymous response was empty"。旧实现 Promise.all 里这一路失败，
+ * 整个 /detail 变 502，用户从「我的预约」点进去只看到「接口异常」。
+ *
+ * 这类剧本质上是「有详情、暂无分集」，应当正常打开详情页并提示暂无分集，
+ * 而不是报接口异常。只对这个特定错误降级；网络/签名等其它故障照旧抛出。
+ */
+async function safeEpisodes(seriesId) {
+  try {
+    return await allEpisodes(seriesId, 0);
+  } catch (e) {
+    const msg = String(e === undefined || e === null ? '' : (e.message || e));
+    if (/anonymous response was empty/i.test(msg)) {
+      Log.warn('分集列表暂不可用（' + seriesId + '），详情页按空分集展示');
+      return [];
+    }
+    throw e;
+  }
+}
+
 async function detail(seriesId) {
   const [s, eps] = await Promise.all([
     Ohg.getSeries(String(seriesId)),
-    allEpisodes(seriesId, 0),
+    safeEpisodes(seriesId),
   ]);
   const rows = Array.isArray(s.rows) ? s.rows : [];
   const category = rows.filter((r) => r && (r.kind === 3 || r.text))

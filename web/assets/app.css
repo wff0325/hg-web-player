@@ -705,6 +705,9 @@ html[data-theme="light"] .rc.down { color: #16a34a; background: rgba(22,163,74,.
 }
 .ep-page.on { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
 .ep-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; padding: 0 16px; }
+/* 新季只有详情、暂无分集时的空状态（避免一片空白让人以为接口坏了） */
+.ep-grid .empty { grid-column: 1 / -1; color: var(--muted); font-size: 13px;
+  padding: 28px 0 20px; line-height: 1.6; }
 @media (min-width: 640px) { .ep-grid { grid-template-columns: repeat(10, 1fr); } }
 /* 热评：头像 + 昵称 + 日期 + 文本 + 点赞，参考桌面端评论区 */
 .comments-head { padding-top: 14px; }

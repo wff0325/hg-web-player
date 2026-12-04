@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.7",
-  "note": "缓存限制 200MB + 删历史时缓存真正删干净。(1) 体积上限：原来只按「20 个文件」限制，1080p 单集 15-20MB，实际能涨到六七百兆。新增 CACHE_MAX_BYTES=200MB，与文件数上限同时生效，谁先触发按谁淘汰（LRU 保留最近看的，至少保留 1 个避免删掉正在播的）；可用 runtime.cache.max_mb 或 HONGGUO_CACHE_MAX_MB 调整，设 0 关闭。实测灌到 291MB/43 个文件，自动清到 136.7MB/20 个。(2) 删观看历史连带删缓存：原实现靠 Client.getEpisodes 反查该剧分集，但该接口受上游风控经常返回空 data（实测失败），导致只传 series_id 时 deleted=0、缓存全残留。新增 vid→series_id 索引（落盘缓存目录 .series-index.json，随缓存走不发布），播放时记录、删除时反查兜底；前端 streamUrl 带上 series_id，播放时还把整部剧分集名单记进 mr.vids，预热落盘的集不再漏删。实测只传 series_id 也能删掉该剧 2 集、释放 29.1MB，且不影响其它剧。(3) 设置页缓存行改为显示「占用 / 上限」（如 17.6MB / 200MB），用户能直接确认自动清理是否生效。"
+  "version": "v2.6.8",
+  "note": "修复预约剧上线后点进去报接口异常。(1) 真正根因：新上线的季 getSeries（详情）能拿到，但 listEpisodes（分集）还返回 HTTP200 空体，SDK 抛 anonymous response was empty；旧 detail 用 Promise.all，分集一路失败就把整个 /detail 变成 502，用户从「我的预约」点进去只看到接口异常。修复：ohg-data.detail 对该特定错误降级为空分集（其它错误照旧抛出），详情页正常打开。(2) 前端空分集不再一片空白：epGrid 显示「这一季还没有放出分集，稍后再来看看」，集数标签显示「暂未放出」。(3) SDK 匿名响应为空时自动重建 client 重试一次，并记录 WARN，避免长运行后进程内设备上下文失效导致同类故障。(4) 按 beilunyang/openhongguo#27 用本地 Go 工具链重编 wasm，把 medusaDeviceFlags 从 [0x04,0x05,...] 清零（新旧 wasm 实测均能正常取 getSeries，此项为风控加固，非本次根因）。实测两个新季 /detail 从 502 变 200，浏览器看到友好提示。"
 }

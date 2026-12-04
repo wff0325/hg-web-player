@@ -117,6 +117,42 @@ async function getClient() {
   return clientPromise;
 }
 
+/**
+ * 上游返回的「匿名响应为空」错误。
+ *
+ * 2026-12-04 实测：服务进程长时间运行（十几个小时）后，SDK client 内部的
+ * 匿名设备上下文会失效，所有 getSeries/listEpisodes 等匿名请求都返回 HTTP 200
+ * 空体，SDK 抛 ErrAnonymousLimited（"openhongguo: anonymous response was empty"）。
+ * 同一时刻用**同一份设备档案**新起一个进程却完全正常——说明问题在进程内的
+ * client 状态，不在设备档案、也不在网络。
+ *
+ * 典型用户症状：预约的下一季上线后点进去报「接口异常」（502）。
+ * 老季因为命中磁盘缓存所以没事，新季必须现取就踩中。
+ */
+function isAnonymousEmpty(e) {
+  const msg = String(e === undefined || e === null ? '' : (e.message || e));
+  return /anonymous response was empty/i.test(msg)
+    || String((e && e.code) || '') === 'ANONYMOUS_EMPTY';
+}
+
+/** SDK 调用统一入口：命中「匿名响应为空」时重建 client 再试一次。
+ *  重建 client 会重新读设备档案、重新初始化 SDK 内部状态，等于把进程内
+ *  失效的匿名上下文复位；同时清掉内存缓存里的坏结果，避免下次又命中。 */
+async function callSdk(m, args) {
+  try {
+    const c = await getClient();
+    return await c[m](...args);
+  } catch (e) {
+    if (!isAnonymousEmpty(e)) throw e;
+    Log.warn('SDK 匿名响应为空（' + m + '），重建客户端后重试一次');
+    clientPromise = null;
+    // 内存缓存里的坏结果（如果有）一并失效
+    cache.clear();
+    const c2 = await getClient();
+    return c2[m](...args);
+  }
+}
+
 /** 生成一个可 await 的代理：ohg.search(...) -> Promise<原始数据>。 */
 const METHODS = [
   'discover', 'search', 'suggest', 'hotSearch', 'searchCues', 'newReleases',
@@ -256,8 +292,7 @@ for (const m of METHODS) {
   api[m] = async (...args) => {
     const ttl = CACHE_TTL[m];
     if (!ttl || NO_CACHE.has(m)) {
-      const c = await getClient();
-      return c[m](...args);
+      return callSdk(m, args);
     }
     const key = cacheKey(m, args);
     const hit = cacheGet(key, ttl);
@@ -267,8 +302,7 @@ for (const m of METHODS) {
     if (flying !== undefined) return flying;
     cacheMisses++;
     const task = (async () => {
-      const c = await getClient();
-      const value = await c[m](...args);
+      const value = await callSdk(m, args);
       cachePut(key, value);
       return value;
     })();

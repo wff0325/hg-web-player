@@ -1752,7 +1752,8 @@
         });
       }
       $('detailIntro').textContent = m.abstract || (seed && seed.intro) || '暂无简介';
-      $('epCount').textContent = `${detail.episodes.length} 集`;
+      $('epCount').textContent = detail.episodes.length
+        ? `${detail.episodes.length} 集` : '暂未放出';
       renderEpisodes();
       syncPlayBtn();
       syncFavBtn();
@@ -1865,7 +1866,13 @@
     const pages = $('epPages');
     box.innerHTML = '';
     const eps = detail.episodes || [];
-    if (!eps.length) { pages.hidden = true; return; }
+    if (!eps.length) {
+      pages.hidden = true;
+      // 新上线/待上线的季可能只有详情、还没放出分集。
+      // 别留一片空白让用户以为坏了。
+      box.innerHTML = '<div class="empty">这一季还没有放出分集，稍后再来看看</div>';
+      return;
+    }
     const hist = records.history()[detail.seriesId];
     const pageCount = Math.ceil(eps.length / EP_PAGE_SIZE);
     // 首次进入定位到观看记录所在分卷，否则沿用当前分卷（但别越界）
