@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.10",
-  "note": "修复预约第二季点开跳回第一季。根因：/series-seasons 的 items 里也包含当前季（第一季），旧版本曾把预约记录的 nextId 错存成当前季 id；checkReservedSeasons 上线检查时 if(r.nextId) 直接 items.find 就匹配到第一季，把 nextId 又写回第一季，于是从「我的预约」点第二季就跳回第一季。修复：(1) checkReservedSeasons 的 find 排除 sid 本身，找不到就用 pickNextSeason 按季号重取；(2) 预约行点击改为实时查 /series-seasons（与详情页全季同一权威数据源），用 pickNextSeason 拿真实下一季 id，不再信本地存的 nextId；并挡住 undefined 与「跳回当前季」两种情况。用灵葫仙缘真实全季数据验证：坏数据自愈与点击跳转均得到第二季 7713639188150619161（非第一季）。"
+  "version": "v2.6.11",
+  "note": "修复预约行「点了不动」。v2.6.10 把预约点击改成 await /series-seasons，接口慢/失败时会卡住；失败后走到 tid===r.id 防线直接 return，用户看到点了没反应。修复：接口调用加 4s Promise.race 超时兜底，成功用真实下一季 id，失败/超时退回本地有效 nextId（只要不是当前季），只有两者都拿不到才 toast 提示，绝不静默 return。四场景验证：接口成功+本地坏、接口成功+本地undefined、接口失败+本地正确均跳第二季；接口失败+本地坏会给出提示而非卡住。"
 }

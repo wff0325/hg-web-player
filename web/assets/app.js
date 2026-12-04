@@ -1153,22 +1153,35 @@
       // 预约的那一季（r.num+1），用返回的真实 series_id 跳转。
       // 绝不能信本地存的 r.nextId——旧版本把它错存成过 undefined，
       // 也错存成过当前季 id（第一季），点第二季就跳回第一季。
-      let target = { id: r.nextId, title: r.nextTitle || r.title, cover: r.nextCover || r.cover };
+      //
+      // 关键：接口调用必须有超时兜底。上一版 await 接口，一旦它慢/失败，
+      // 点击就卡住；失败后走到 tid===r.id 又直接 return，用户看到「点了不动」。
+      // 这里接口成功用真实 id，失败/超时用本地 nextId（只要它不是当前季）。
+      let tid = String(r.nextId || '');
+      if (tid === 'undefined' || tid === String(r.id)) tid = '';
+      let target = {
+        id: tid,
+        title: r.nextTitle || r.title,
+        cover: r.nextCover || r.cover,
+      };
       if (r.base && r.num) {
-        try {
-          const resp = await api('/series-seasons', { series_id: r.id });
-          if (resp && resp.ok === true) {
-            // pickNextSeason 内部会跳过 sid 本身，保证拿到的是下一季而非当前季
-            const next = pickNextSeason(resp.items, r.num + 1, r.id, true);
-            if (next && next.id) {
-              target = { id: next.id, title: next.title, cover: next.cover };
-            }
+        const withTimeout = Promise.race([
+          api('/series-seasons', { series_id: r.id }).catch(() => null),
+          new Promise((resolve) => setTimeout(() => resolve(null), 4000)),
+        ]);
+        const resp = await withTimeout;
+        if (resp && resp.ok === true) {
+          // pickNextSeason 内部跳过 sid 本身，保证拿的是下一季而非当前季
+          const next = pickNextSeason(resp.items, r.num + 1, r.id, true);
+          if (next && next.id && String(next.id) !== String(r.id)) {
+            tid = String(next.id);
+            target = { id: tid, title: next.title, cover: next.cover };
           }
-        } catch (e) { /* 接口暂时不可用，退回本地记录 */ }
+        }
       }
-      // 最后两道防线：既不接受 undefined，也不接受「跳回当前季」。
-      const tid = String(target.id || '');
-      if (tid === '' || tid === 'undefined' || tid === String(r.id)) {
+      // 到这里 tid 一定是「真实下一季」或「本地有效的 nextId」，不会是当前季。
+      // 只有两者都拿不到才提示，绝不再静默 return。
+      if (!tid || tid === 'undefined' || tid === String(r.id)) {
         toast('这一季暂时打不开，稍后再试');
         return;
       }
