@@ -3922,20 +3922,60 @@
   // 旋转后宽高依赖容器尺寸：窗口尺寸/全屏变化都要重算
   window.addEventListener('resize', () => { if (!player.hidden) applyView(); });
   function updateFsBtn() {
-    const on = !!document.fullscreenElement;
+    const v = $('video');
+    // iOS 原生视频全屏不走 document.fullscreenElement，要用 webkitDisplayingFullscreen
+    const on = !!(document.fullscreenElement || (v && v.webkitDisplayingFullscreen));
     $('fsBtn').classList.toggle('is-fs', on);
     $('fsBtn').title = on ? '退出全屏' : '全屏';
   }
-  document.addEventListener('fullscreenchange', () => {
+  const onFsChange = () => {
     updateFsBtn();
     if (!player.hidden) applyView();
-  });
+  };
+  document.addEventListener('fullscreenchange', onFsChange);
+  // iPhone/iPad Safari 的全屏事件是 webkit 私有事件
+  const fsVideo = $('video');
+  if (fsVideo) {
+    fsVideo.addEventListener('webkitbeginfullscreen', onFsChange);
+    fsVideo.addEventListener('webkitendfullscreen', onFsChange);
+  }
   $('fsBtn').addEventListener('click', () => {
+    const v = $('video');
+    // iPhone / iPad Safari：标准 Fullscreen API 不可用，必须走 video 的 webkit 全屏。
+    // 注意这个方法必须在用户点击的同步调用栈里执行，不能 await 任何东西。
+    const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
+      || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    if (isIOS && v && typeof v.webkitEnterFullscreen === 'function') {
+      try {
+        if (v.webkitDisplayingFullscreen) {
+          if (typeof v.webkitExitFullscreen === 'function') v.webkitExitFullscreen();
+        } else {
+          v.webkitEnterFullscreen();
+        }
+      } catch (e) {
+        toast('视频还没准备好，稍后再试全屏');
+      }
+      return;
+    }
+    // 标准 Fullscreen API（Chrome / Edge / Android / iPadOS 桌面模式）
     if (document.fullscreenElement) {
-      document.exitFullscreen();
+      const p = document.exitFullscreen();
+      if (p && p.catch) p.catch(() => {});
       toast('已退出全屏');
     } else if (player.requestFullscreen) {
-      player.requestFullscreen().then(() => toast('已进入全屏')).catch(() => toast('当前浏览器不支持全屏'));
+      const p = player.requestFullscreen();
+      if (p && p.then) {
+        p.then(() => toast('已进入全屏'))
+         .catch(() => {
+           // 标准 API 被拒（部分 iOS 版本）：退回 video 原生全屏
+           if (v && typeof v.webkitEnterFullscreen === 'function') {
+             try { v.webkitEnterFullscreen(); return; } catch (e) { /* 落到下面提示 */ }
+           }
+           toast('浏览器拒绝全屏，请再点一次');
+         });
+      }
+    } else if (v && typeof v.webkitEnterFullscreen === 'function') {
+      try { v.webkitEnterFullscreen(); } catch (e) { toast('视频还没准备好，稍后再试全屏'); }
     } else {
       toast('当前浏览器不支持全屏');
     }
