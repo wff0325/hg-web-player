@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.21",
-  "note": "修复 iPhone Safari 点全屏提示「不支持」。根因：原代码只判断 player.requestFullscreen（标准 Fullscreen API），iPhone Safari 不支持它，直接走到 else 弹「当前浏览器不支持全屏」。iOS 上 video 必须用私有 API webkitEnterFullscreen()。修复：(1) 点击时识别 iPhone/iPad（含 iPadOS 桌面模式 UA+触摸点），走 video.webkitEnterFullscreen()/webkitExitFullscreen()，且必须在用户手势同步栈内调用，不做任何 await；(2) 按钮状态兼容 webkitDisplayingFullscreen，并监听 webkitbeginfullscreen/webkitendfullscreen 私有事件；(3) 标准 API 被拒时兜底退回 webkit 全屏，桌面行为不变。浏览器模拟验证：iPhone UA 点击→调用 enter；已在全屏→调用 exit；桌面→仍走标准 requestFullscreen 且未碰 webkit。"
+  "version": "v2.6.22",
+  "note": "iOS 全屏改为网页内伪全屏并区分横竖屏短剧。用户反馈原生 webkitEnterFullscreen 会让 video 脱离 DOM，弹幕和控制条全没了。改为 iOS 上把 #player 整体旋转/铺满的伪全屏，弹幕层、控制条、选集按钮都留在 DOM 内正常显示。(1) 区分横竖屏短剧：按 video.videoWidth/videoHeight 真实比例判断——横屏剧(16:9)在竖屏手机上加 .landscape 旋转 90° 铺满；竖屏剧(9:16)保持竖屏不旋转，objectFit 用 cover 铺满避免左右黑边。元数据晚到时 loadedmetadata 里重算。(2) applyView 在旋转伪全屏下用视口逻辑宽高，避免 getBoundingClientRect 拿到旋转后尺寸导致二次旋转。(3) 关闭播放器清掉 ios-fs/landscape class。模拟 390x844 竖屏手机验证：16:9→ios-fs landscape/contain；9:16→ios-fs/cover，符合预期。"
 }
