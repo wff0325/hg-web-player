@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.22",
-  "note": "iOS 全屏改为网页内伪全屏并区分横竖屏短剧。用户反馈原生 webkitEnterFullscreen 会让 video 脱离 DOM，弹幕和控制条全没了。改为 iOS 上把 #player 整体旋转/铺满的伪全屏，弹幕层、控制条、选集按钮都留在 DOM 内正常显示。(1) 区分横竖屏短剧：按 video.videoWidth/videoHeight 真实比例判断——横屏剧(16:9)在竖屏手机上加 .landscape 旋转 90° 铺满；竖屏剧(9:16)保持竖屏不旋转，objectFit 用 cover 铺满避免左右黑边。元数据晚到时 loadedmetadata 里重算。(2) applyView 在旋转伪全屏下用视口逻辑宽高，避免 getBoundingClientRect 拿到旋转后尺寸导致二次旋转。(3) 关闭播放器清掉 ios-fs/landscape class。模拟 390x844 竖屏手机验证：16:9→ios-fs landscape/contain；9:16→ios-fs/cover，符合预期。"
+  "version": "v2.6.23",
+  "note": "修复首页热度角标遮挡 + 安卓/平板返回后卡横屏。(1) 首页横滑卡片热度角标：保留原版样式（右上角+🔥+万），只在 ≤519px 手机窄屏把字号收到 9.5px、内边距缩小；桌面和平板完全不变。撤销了此前误改的「移到底部/去🔥/去万」。(2) 安卓/平板从视频返回后仍横屏且卡住：根因是 applyView 给 video 写死的内联 width/height/transform 在退出时没清，且 detailBack 不关播放器、fullscreenchange 晚于 closePlayer 触发。修复：closePlayer/onFsChange 清空 video 内联尺寸与旋转；抽出 clearIosFullscreen 统一清理；detailBack 与 routeFromHash 离开播放器路径都调 closePlayer；closePlayer 的 overflow 复位加 requestAnimationFrame + 300ms 兜底（系统全屏退出晚到）。真机视口验证 390x844 手机/820x1180 平板角标均正常；模拟安卓返回后内联样式清空、overflow 恢复。"
 }

@@ -153,6 +153,8 @@ main { padding: 0 12px; }
   color: #fff; backdrop-filter: blur(6px);
 }
 .hcard .badge.rank { left: 6px; background: linear-gradient(135deg, #ff2d55, #ff6b3d); }
+/* 热度仍放右上角（与原版一致）：只在手机窄屏适度缩小字号/内边距，
+   不再移到底部、也不去掉🔥。桌面和平板保持原样。 */
 .hcard .badge.heat { left: auto; right: 6px; background: linear-gradient(135deg, #ff7a18, #ff3d3d); }
 .hcard .badge.tag { left: 6px; top: auto; bottom: 6px; background: linear-gradient(135deg,#0aa8a7,#0d7fd6); }
 .hcard .badge.promo { left: auto; right: 6px; background: linear-gradient(135deg,#7f5bff,#c341ff); }
@@ -1276,6 +1278,9 @@ main { max-width: 1440px; margin: 0 auto; position: relative; }
 
 /* 手机 <520 */
 @media (max-width: 519px) {
+  /* 手机窄屏：横滑卡片只有约 100px 宽，热度角标适度收紧即可（保留🔥与位置），
+     桌面/平板不走这条，保持原样 */
+  .hcard .badge.heat { font-size: 9.5px; padding: 2px 4px; right: 4px; top: 4px; }
   .brand-text { font-size: 16px; }
   .brand-mark { width: 22px; height: 22px; }
   .detail-hero { padding-left: 14px; padding-right: 14px; }

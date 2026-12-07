@@ -2405,6 +2405,25 @@
     }, { once: true });
   }
 
+  /** 清掉 iOS 伪全屏状态。凡是要离开播放器的路径都必须调，
+   *  否则 .landscape 的 rotate(90deg) 会残留在 #player 上，页面卡在横屏。 */
+  function clearIosFullscreen() {
+    if (!player.classList.contains('ios-fs') && !player.classList.contains('landscape')) return;
+    player.classList.remove('ios-fs', 'landscape');
+    updateFsBtnSafe();
+    applyView();
+  }
+  /** updateFsBtn 可能还没定义（closePlayer 在前面调用），做个安全兜底 */
+  function updateFsBtnSafe() {
+    const btn = $('fsBtn');
+    if (!btn) return;
+    const on = !!(document.fullscreenElement
+      || (video && video.webkitDisplayingFullscreen)
+      || player.classList.contains('ios-fs'));
+    btn.classList.toggle('is-fs', on);
+    btn.title = on ? '退出全屏' : '全屏';
+  }
+
   function closePlayer() {
     saveProgress();
     hideNextSeason();
@@ -2419,6 +2438,11 @@
     if (detail.seriesId) history.replaceState(null, '', '#/d/' + detail.seriesId);
     resetNextPreload();        // 关播放器时把后台预载一起撤掉，别留着占缓存/占解码器
     video.pause();
+    // 清掉 applyView 写死的内联尺寸/旋转：旋转过的剧退出后如果残留，
+    // 下次打开或返回上一页还会带着 rotate(90deg) 和固定宽高，画面卡住。
+    video.style.width = '';
+    video.style.height = '';
+    video.style.transform = '';
     video.removeAttribute('src');
     video.load();
     dynClear(video);
@@ -2427,10 +2451,17 @@
     videoBack.load();
     dynClear(videoBack);
     player.hidden = true;
-    // 清掉 iOS 伪全屏状态（否则下次进播放器还是横屏）
-    player.classList.remove('ios-fs', 'landscape');
-    // 关播放器后若还停在详情页，body 要继续锁住（详情页自己滚）
-    document.body.style.overflow = detailPage.hidden ? '' : 'hidden';
+    clearIosFullscreen();
+    // 关播放器后若还停在详情页，body 要继续锁住（详情页自己滚）。
+    // 注意：安卓/平板系统全屏退出时 fullscreenchange 晚于这里触发，
+    // 那之后会再改一次 overflow/尺寸，所以延迟一帧再兜底复位一次，
+    // 避免「返回后页面卡住、要再滑一下才恢复」。
+    const syncOverflow = () => {
+      document.body.style.overflow = detailPage.hidden ? '' : 'hidden';
+    };
+    syncOverflow();
+    requestAnimationFrame(syncOverflow);
+    setTimeout(syncOverflow, 300);
     renderEpisodes();
   }
 
@@ -3954,6 +3985,13 @@
   const onFsChange = () => {
     updateFsBtn();
     if (!player.hidden) applyView();
+    else if (!document.fullscreenElement) {
+      // 全屏已退出但播放器已关：内联旋转样式可能残留，一并清掉，
+      // 否则退回上一页再进来画面还卡在横屏
+      video.style.width = '';
+      video.style.height = '';
+      video.style.transform = '';
+    }
   };
   document.addEventListener('fullscreenchange', onFsChange);
   // iPhone/iPad Safari 的全屏事件是 webkit 私有事件
@@ -4062,6 +4100,10 @@
   });
   $('searchInput').addEventListener('blur', () => setTimeout(hideSuggest, 160));
   $('detailBack').addEventListener('click', () => {
+    // 从详情页返回时播放器可能还开着（尤其 iOS 伪全屏横屏），必须清掉，
+    // 否则旋转状态残留在 #player 上，页面卡在横屏。
+    if (!player.hidden) closePlayer();
+    else clearIosFullscreen();
     detailPage.hidden = true;
     document.body.style.overflow = '';   // 回到首页，恢复页面滚动
     if (home.view === 'index') document.body.classList.add('hero-bg-view');
@@ -4543,6 +4585,11 @@
   }
 
   function routeFromHash() {
+    // 浏览器返回键回到首页/其它页时，播放器可能还带着 iOS 伪全屏旋转
+    if (!location.hash.startsWith('#/w/') && !location.hash.startsWith('#/d/')) {
+      if (!player.hidden) closePlayer();
+      else clearIosFullscreen();
+    }
     const h = location.hash || '';
     let m = /^#\/w\/(\d+)\/(\d+)/.exec(h);
     if (m) {
