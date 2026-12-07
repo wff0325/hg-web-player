@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.23",
-  "note": "修复首页热度角标遮挡 + 安卓/平板返回后卡横屏。(1) 首页横滑卡片热度角标：保留原版样式（右上角+🔥+万），只在 ≤519px 手机窄屏把字号收到 9.5px、内边距缩小；桌面和平板完全不变。撤销了此前误改的「移到底部/去🔥/去万」。(2) 安卓/平板从视频返回后仍横屏且卡住：根因是 applyView 给 video 写死的内联 width/height/transform 在退出时没清，且 detailBack 不关播放器、fullscreenchange 晚于 closePlayer 触发。修复：closePlayer/onFsChange 清空 video 内联尺寸与旋转；抽出 clearIosFullscreen 统一清理；detailBack 与 routeFromHash 离开播放器路径都调 closePlayer；closePlayer 的 overflow 复位加 requestAnimationFrame + 300ms 兜底（系统全屏退出晚到）。真机视口验证 390x844 手机/820x1180 平板角标均正常；模拟安卓返回后内联样式清空、overflow 恢复。"
+  "version": "v2.6.24",
+  "note": "修复全屏状态点左上角返回卡住。用户明确 bug 场景：在全屏状态下点播放器左上角的返回按钮会卡住。根因：playerBack 只调 closePlayer()，而 closePlayer 从头到尾没有退出系统全屏——播放器 hidden 了，但浏览器仍停留在全屏态，表现为黑屏卡住、要再滑一下才恢复。之前几版一直在改 detailBack/routeFromHash/内联样式清理，全改错了地方。修复：closePlayer 开头如果 document.fullscreenElement 存在就调 document.exitFullscreen()（带 catch 兜底），再继续正常关播放器。iOS 伪全屏（v2.6.22 的网页内旋转方案）按用户确认保留。验证：模拟系统全屏态点 playerBack，exitFullscreen 被调用、播放器关闭、旋转样式清空。"
 }

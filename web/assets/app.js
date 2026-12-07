@@ -2425,6 +2425,14 @@
   }
 
   function closePlayer() {
+    // 全屏状态点左上角返回时，必须先退出系统全屏，否则播放器虽然 hidden，
+    // 浏览器还停在全屏态 → 页面黑屏卡住、要再滑一下才恢复。
+    if (document.fullscreenElement) {
+      try {
+        const p = document.exitFullscreen();
+        if (p && p.catch) p.catch(() => {});
+      } catch (e) { /* 忽略：下面仍继续关播放器 */ }
+    }
     saveProgress();
     hideNextSeason();
     endHold();                 // 关播放器时清掉长按快进状态
