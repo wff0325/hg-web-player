@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.24",
-  "note": "修复全屏状态点左上角返回卡住。用户明确 bug 场景：在全屏状态下点播放器左上角的返回按钮会卡住。根因：playerBack 只调 closePlayer()，而 closePlayer 从头到尾没有退出系统全屏——播放器 hidden 了，但浏览器仍停留在全屏态，表现为黑屏卡住、要再滑一下才恢复。之前几版一直在改 detailBack/routeFromHash/内联样式清理，全改错了地方。修复：closePlayer 开头如果 document.fullscreenElement 存在就调 document.exitFullscreen()（带 catch 兜底），再继续正常关播放器。iOS 伪全屏（v2.6.22 的网页内旋转方案）按用户确认保留。验证：模拟系统全屏态点 playerBack，exitFullscreen 被调用、播放器关闭、旋转样式清空。"
+  "version": "v2.6.25",
+  "note": "iOS 改回真全屏（原生 webkitEnterFullscreen），撤销 v2.6.22 的伪全屏。用户明确：「ios 我要的是真全屏」，我之前把「弹幕没了那怎么办」和「ios 也是假全屏」理解反了，误以为用户要伪全屏。撤销内容：#fsBtn 的 iOS 分支恢复调 v.webkitEnterFullscreen()/webkitExitFullscreen()；删除 toggleIosFullscreen/clearIosFullscreen/updateFsBtnSafe；删除 applyView 里 ios-fs/landscape 的宽高与 objectFit 分支；删除 loadedmetadata 里的伪全屏重算；删除 CSS 的 .player.ios-fs 系列样式。保留：v2.6.24 的全屏下返回退出系统全屏、全屏返回/内联样式清理、首页角标手机端小幅收紧（桌面平板不变）。验证：iOS UA 点击→enter、再点→exit；安卓全屏点 playerBack→exitFullscreen 被调用。"
 }

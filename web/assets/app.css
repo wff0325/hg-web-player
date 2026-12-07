@@ -953,23 +953,6 @@ html[data-theme="light"] .mh-glow {
 
 /* ---------- 播放器 ---------- */
 .player { position: fixed; inset: 0; z-index: 90; background: #000; }
-/* iOS 伪全屏：把整个 player 旋转 90° 铺满屏幕（不是原生 video 全屏）。
-   这样弹幕层 #dmLayer、控制条、选集按钮都还在 DOM 里正常显示，
-   区别于 webkitEnterFullscreen() 会脱离页面、只剩系统播放器。 */
-.player.ios-fs {
-  z-index: 120;              /* 盖住更新横幅/toast 之外的界面层 */
-  width: 100vw; height: 100vh;
-  top: 0; left: 0; inset: auto;
-  transform-origin: center center;
-}
-.player.ios-fs.landscape {
-  /* 竖屏手机强制横屏：容器宽高互换后旋转，正好铺满视口 */
-  top: 50%; left: 50%;
-  width: 100vh; height: 100vw;
-  transform: translate(-50%, -50%) rotate(90deg);
-}
-.player.ios-fs .player-top,
-.player.ios-fs .player-bottom { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
 /* 绝对定位 + margin:auto 居中：旋转时由 JS 直接改宽高，转完仍然居中 */
 .player video {
   position: absolute; inset: 0; margin: auto;

@@ -2355,15 +2355,6 @@
     };
     dynOn(video, 'loadedmetadata', () => { hideHint(); }, { once: true });
     dynOn(video, 'loadedmetadata', onMeta, { once: true });
-    // 元数据到了才知道视频是横是竖：若正处于 iOS 伪全屏，重算旋转与画面模式
-    dynOn(video, 'loadedmetadata', () => {
-      if (player.classList.contains('ios-fs')) {
-        const portraitVideo = video.videoHeight > video.videoWidth;
-        const portraitScreen = window.innerHeight > window.innerWidth;
-        player.classList.toggle('landscape', !portraitVideo && portraitScreen);
-        applyView();
-      }
-    }, { once: true });
     dynOn(video, 'playing', () => {
       hideHint();
       // 兜底：设备没有 HEVC 解码器时，浏览器不会报错，只会「有声音没画面」
@@ -2405,25 +2396,6 @@
     }, { once: true });
   }
 
-  /** 清掉 iOS 伪全屏状态。凡是要离开播放器的路径都必须调，
-   *  否则 .landscape 的 rotate(90deg) 会残留在 #player 上，页面卡在横屏。 */
-  function clearIosFullscreen() {
-    if (!player.classList.contains('ios-fs') && !player.classList.contains('landscape')) return;
-    player.classList.remove('ios-fs', 'landscape');
-    updateFsBtnSafe();
-    applyView();
-  }
-  /** updateFsBtn 可能还没定义（closePlayer 在前面调用），做个安全兜底 */
-  function updateFsBtnSafe() {
-    const btn = $('fsBtn');
-    if (!btn) return;
-    const on = !!(document.fullscreenElement
-      || (video && video.webkitDisplayingFullscreen)
-      || player.classList.contains('ios-fs'));
-    btn.classList.toggle('is-fs', on);
-    btn.title = on ? '退出全屏' : '全屏';
-  }
-
   function closePlayer() {
     // 全屏状态点左上角返回时，必须先退出系统全屏，否则播放器虽然 hidden，
     // 浏览器还停在全屏态 → 页面黑屏卡住、要再滑一下才恢复。
@@ -2459,7 +2431,6 @@
     videoBack.load();
     dynClear(videoBack);
     player.hidden = true;
-    clearIosFullscreen();
     // 关播放器后若还停在详情页，body 要继续锁住（详情页自己滚）。
     // 注意：安卓/平板系统全屏退出时 fullscreenchange 晚于这里触发，
     // 那之后会再改一次 overflow/尺寸，所以延迟一帧再兜底复位一次，
@@ -3213,25 +3184,14 @@
   /** 应用画面模式与旋转。旋转 90/270 时宽高互换，靠绝对定位 + margin:auto 保持居中。 */
   function applyView() {
     const rot = play.view.rotate || 0;
-    // iOS 伪全屏：竖屏短剧用 cover 铺满（contain 会左右留黑边），
-    // 横屏短剧保留用户选的画面模式。
-    const iosFs = player.classList.contains('ios-fs');
-    const portraitVideo = iosFs && video.videoWidth > 0 && video.videoHeight > 0
-      && video.videoHeight > video.videoWidth;
-    video.style.objectFit = portraitVideo ? 'cover' : (play.view.aspect || 'contain');
+    video.style.objectFit = play.view.aspect || 'contain';
     if (!rot) {
       video.style.width = '';
       video.style.height = '';
       video.style.transform = '';
       return;
     }
-    // iOS 伪全屏横屏时整个 player 被 rotate(90deg)，getBoundingClientRect()
-    // 拿到的是旋转后的视觉尺寸（宽高对调），再拿它去算 video 会二次旋转。
-    // 竖屏伪全屏没旋转，直接用视口尺寸即可。
-    const iosLandscapeFs = player.classList.contains('ios-fs') && player.classList.contains('landscape');
-    const box = iosLandscapeFs
-      ? { width: window.innerHeight, height: window.innerWidth }
-      : player.getBoundingClientRect();
+    const box = player.getBoundingClientRect();
     // 播放器还没显示（尺寸为 0）时不量，等 playEpisode 里再算一次
     if (!box.width || !box.height) return;
     const swap = rot === 90 || rot === 270;
@@ -3984,9 +3944,8 @@
   window.addEventListener('resize', () => { if (!player.hidden) applyView(); });
   function updateFsBtn() {
     const v = $('video');
-    // iOS 伪全屏用 class 标记；原生/标准全屏用 fullscreenElement
-    const on = !!(document.fullscreenElement || (v && v.webkitDisplayingFullscreen)
-      || player.classList.contains('ios-fs'));
+    // 标准全屏 / iOS 原生 video 全屏
+    const on = !!(document.fullscreenElement || (v && v.webkitDisplayingFullscreen));
     $('fsBtn').classList.toggle('is-fs', on);
     $('fsBtn').title = on ? '退出全屏' : '全屏';
   }
@@ -4008,36 +3967,22 @@
     fsVideo.addEventListener('webkitbeginfullscreen', onFsChange);
     fsVideo.addEventListener('webkitendfullscreen', onFsChange);
   }
-  // iOS 用「网页内伪全屏」：把 player 旋转铺满，保留弹幕/控制条。
-  // 原生 webkitEnterFullscreen 会让 video 脱离 DOM，弹幕和控制条全没了。
+  // iPhone / iPad Safari：标准 Fullscreen API 不可用，走 video 的原生全屏。
+  // 注意：必须用户点击的同步调用栈里调用，不能先 await。
   const isIOSDevice = () => /iPad|iPhone|iPod/.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  function toggleIosFullscreen() {
-    const on = !player.classList.contains('ios-fs');
-    if (on) {
-      player.classList.add('ios-fs');
-      // 区分竖屏短剧和横屏短剧，按视频真实宽高比决定要不要转 90°：
-      //  - 横屏短剧（16:9）：竖屏手机上看太小，旋转容器铺满
-      //  - 竖屏短剧（9:16）：本来就是竖着拍的，保持竖屏铺满，绝不旋转
-      // videoWidth/Height 在元数据加载后就是权威值；还没加载时按横屏处理。
-      const v = $('video');
-      const vw = v ? v.videoWidth : 0;
-      const vh = v ? v.videoHeight : 0;
-      const portraitVideo = vw > 0 && vh > 0 && vh > vw;
-      const portraitScreen = window.innerHeight > window.innerWidth;
-      player.classList.toggle('landscape', !portraitVideo && portraitScreen);
-    } else {
-      player.classList.remove('ios-fs', 'landscape');
-    }
-    updateFsBtn();
-    applyView();
-    toast(on ? '已全屏（弹幕保留）' : '已退出全屏');
-  }
   $('fsBtn').addEventListener('click', () => {
     const v = $('video');
-    // iPhone / iPad：走网页内伪全屏，不用原生 video 全屏
-    if (isIOSDevice()) {
-      toggleIosFullscreen();
+    if (isIOSDevice() && v && typeof v.webkitEnterFullscreen === 'function') {
+      try {
+        if (v.webkitDisplayingFullscreen) {
+          if (typeof v.webkitExitFullscreen === 'function') v.webkitExitFullscreen();
+        } else {
+          v.webkitEnterFullscreen();
+        }
+      } catch (e) {
+        toast('视频还没准备好，稍后再试全屏');
+      }
       return;
     }
     // 标准 Fullscreen API（Chrome / Edge / Android / iPadOS 桌面模式）
@@ -4050,9 +3995,8 @@
       if (p && p.then) {
         p.then(() => toast('已进入全屏'))
          .catch(() => {
-           // 标准 API 被拒（部分 iOS 版本）：退回 video 原生全屏
            if (v && typeof v.webkitEnterFullscreen === 'function') {
-             try { v.webkitEnterFullscreen(); return; } catch (e) { /* 落到下面提示 */ }
+             try { v.webkitEnterFullscreen(); return; } catch (e) { /* 落到提示 */ }
            }
            toast('浏览器拒绝全屏，请再点一次');
          });
@@ -4108,10 +4052,8 @@
   });
   $('searchInput').addEventListener('blur', () => setTimeout(hideSuggest, 160));
   $('detailBack').addEventListener('click', () => {
-    // 从详情页返回时播放器可能还开着（尤其 iOS 伪全屏横屏），必须清掉，
-    // 否则旋转状态残留在 #player 上，页面卡在横屏。
+    // 从详情页返回时播放器可能还开着，先关掉（会退出系统全屏）
     if (!player.hidden) closePlayer();
-    else clearIosFullscreen();
     detailPage.hidden = true;
     document.body.style.overflow = '';   // 回到首页，恢复页面滚动
     if (home.view === 'index') document.body.classList.add('hero-bg-view');
@@ -4593,10 +4535,9 @@
   }
 
   function routeFromHash() {
-    // 浏览器返回键回到首页/其它页时，播放器可能还带着 iOS 伪全屏旋转
+    // 浏览器返回键回到首页/其它页时，播放器可能还开着，先关掉
     if (!location.hash.startsWith('#/w/') && !location.hash.startsWith('#/d/')) {
       if (!player.hidden) closePlayer();
-      else clearIosFullscreen();
     }
     const h = location.hash || '';
     let m = /^#\/w\/(\d+)\/(\d+)/.exec(h);
