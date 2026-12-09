@@ -2188,8 +2188,11 @@
     const old = video, incoming = videoBack;
     const keepVol = old.volume, keepMuted = old.muted;
 
-    // 先交换身份，再收拾旧元素：这样旧元素 pause 时常驻监听的
-    // `e.target !== video` 守卫会把事件丢掉，不会闪大播放键、也不会错存进度。
+    // 交换身份：之后 video.* 与常驻监听都指向新元素，旧元素 pause 时
+    // `e.target !== video` 守卫会丢弃它的事件，不会闪大播放键/错存进度。
+    // 注意：这里先灭旧、再亮新，但两者在同一帧完成——CSS 给 .is-back 加了
+    // will-change:opacity + translateZ(0)，移动端提前为备用视频建好独立合成层，
+    // opacity 0↔1 同帧生效，不会出现「新视频还没上屏、旧视频已透明」的闪黑帧。
     old.id = 'videoBack';
     incoming.id = 'video';
     old.classList.add('is-back');

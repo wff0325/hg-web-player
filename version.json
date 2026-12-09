@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.30",
-  "note": "回退 v2.6.29 的闪屏修复。用户反馈 v2.6.29 更差：电脑端放到最后会卡一下、安卓平板微信也卡。原因：v2.6.29 为消闪屏去掉了「换下旧视频 removeAttribute(src)+load()」，导致旧视频继续占着 src/解码器，移动端（微信 WebView 尤甚）同时能持有的解码器很少，新集与下一集预载抢不到解码器反而卡顿。已回退到 v2.6.28 行为：is-back 仅 opacity:0+visibility:visible（去掉 will-change/translateZ），trySeamless 恢复切换即 removeAttribute(src)+load() 释放旧视频。保留 v2.6.28 的 kickDecode（loadedmetadata 静音 play 强制解码，解决无缝预载失效的根因）。自检 232/233。"
+  "version": "v2.6.31",
+  "note": "平板换集一帧闪屏（电脑端已好）。区分开 v2.6.29 的两个改动：卡顿是「不清旧视频 src 占解码器」造成，与 will-change 无关。本次只加回 will-change:opacity + translateZ(0) + backface-visibility:hidden 到 .player video.is-back，让移动端提前为备用视频建独立合成层，opacity 0↔1 同帧生效，消除「新视频还没上屏、旧视频已透明」的闪黑帧；同时保持 trySeamless 切换即 removeAttribute(src)+load() 释放解码器，不重蹈 v2.6.29 的卡顿。自检 232/233。"
 }
