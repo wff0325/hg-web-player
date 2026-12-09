@@ -2200,8 +2200,10 @@
 
     old.pause();
     dynClear(old);
-    old.removeAttribute('src');
-    old.load();
+    // 不再在这里 removeAttribute('src')+load() 清空画面：
+    // 移动端合成器处理 opacity 有延迟，此刻清成黑会和 incoming 上屏错开一帧，
+    // 闪一下黑（电脑合成快看不到）。旧视频留着上一集最后一帧、保持透明即可，
+    // 下次 preloadNextEpisode() 会直接覆写它的 src（那里会先 pause+load）。
     old.style.cssText = '';
 
     video.volume = keepVol;

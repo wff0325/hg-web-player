@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.28",
-  "note": "平板（安卓/iOS/微信内置）换集卡一下：无缝预载在移动设备失效。根因：备用播放器 #videoBack 用 visibility:hidden，注释以为仍会解码，但移动浏览器（WebKit/安卓 WebView/微信）对不可见 video 暂停解码，readyState 卡在 1、canplay 不来，markReady 不触发 → 下一集没有预载 → 换集现拉解码所以卡。电脑浏览器宽松仍解码，故电脑无缝。修复：(1) CSS 改 visibility:hidden → opacity:0 + visibility:visible，保持可渲染照常解码首帧，不动 z-index；(2) preloadNextEpisode 增设 loadedmetadata 时静音 play() 一下强制解码首帧，随即 pause+currentTime=0+恢复 muted，play 被拒则忽略继续等 loadeddata。自检 232/233。"
+  "version": "v2.6.29",
+  "note": "平板无缝换集残留一帧闪屏（v2.6.28 解决了卡但还有闪）。根因：移动合成器处理 opacity 有延迟——incoming（备用视频）从 opacity:0 变可见慢一帧，而同一帧 old.removeAttribute('src')+load() 已把旧画面清成黑，两者错开就闪一下黑；电脑合成快看不到。修复：(1) CSS 给 .player video.is-back 加 will-change:opacity + transform:translateZ(0) + backface-visibility:hidden，强制移动端提前建独立合成层，opacity 0↔1 同帧生效；(2) trySeamless 不再对换下的旧视频 removeAttribute('src')+load()，保留其最后一帧、保持透明即可，下次 preloadNextEpisode 会直接覆写 src，避免切换帧清成黑。自检 232/233。"
 }
