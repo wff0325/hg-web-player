@@ -959,9 +959,13 @@ html[data-theme="light"] .mh-glow {
   width: 100%; height: 100%; object-fit: contain; background: #000; display: block;
   transform-origin: center center;
 }
-/* 备用播放器用 visibility 而不是 display:none：隐藏但仍可缓冲、可解码首帧，
-   换集时切回可见即可直接出画面，不需要再解析元数据 */
-.player video.is-back { visibility: hidden; pointer-events: none; }
+/* 备用播放器必须保持「可渲染」：早期用 visibility:hidden，注释以为仍会解码，
+   但 iOS WebKit / 安卓 WebView / 微信内置浏览器会对不可见 video 暂停解码，
+   readyState 卡在 1、canplay 不来，后台预载失效 → 换集只能现拉解码，卡一下。
+   改用 opacity:0 + visibility:visible：浏览器仍认为它在渲染树里、照常解码首帧。
+   opacity:0 的备用视频即使默认层级更高也完全透明，视觉上看不见；
+   不动 z-index（控制条/弹幕层依赖默认层级，动了会被视频盖住）。 */
+.player video.is-back { opacity: 0; visibility: visible; pointer-events: none; }
 /* 锁定时隐藏全部控件，只留右上角解锁条；误触不再暂停/呼出控制栏 */
 .player.locked .player-top,
 .player.locked .player-bottom,

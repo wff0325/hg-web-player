@@ -2146,6 +2146,28 @@
     };
     dynOn(el, 'loadeddata', markReady);
     dynOn(el, 'canplay', markReady);
+    // 移动浏览器（iOS WebKit / 安卓 WebView / 微信内置）对「只 load 不播」的 video
+    // 常只加载元数据、不解码首帧：readyState 停在 1，loadeddata/canplay 不来，
+    // markReady 永不触发 → 下一集没有预载 → 换集只能现拉解码，表现就是「卡一下」。
+    // 静音 play() 一下强制它解码首帧（静音可绕过自动播放限制），解码后立刻暂停归零。
+    // play 被拒也不影响：load() 本身仍可能触发 loadeddata，走原来的路径。
+    const kickDecode = () => {
+      if (token !== nextPreloadToken || el !== videoBack) return;
+      el.muted = true;
+      const p = el.play();
+      if (p && p.then) {
+        p.then(() => {
+          if (token !== nextPreloadToken || el !== videoBack) return;
+          el.pause();
+          try { el.currentTime = 0; } catch (e) { /* 元数据未就绪时忽略 */ }
+          el.muted = video.muted;   // 恢复：换集时会用当前音量，别把用户静音状态带过去
+        }).catch(() => {
+          el.muted = video.muted;
+          /* 自动播放被拒，忽略，继续等 loadeddata / canplay */
+        });
+      }
+    };
+    dynOn(el, 'loadedmetadata', kickDecode);
     el.src = streamUrl(vid, play.quality, detail.seriesId);
     el.load();
   }

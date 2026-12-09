@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.27",
-  "note": "首页冷启动预热。问题：服务重启后缓存为空（或过期），用户首次打开首页要现拉 SDK 榜单/分类，约 8-11s。修复：服务启动后后台异步调用 OhgData.warmHome()，按前端 renderHomeFeed 完全一致的参数预热 shortRank + 真人剧/AI漫剧/AI短剧三个 catalog，填进 SDK 缓存并落盘；不阻塞启动、失败不影响服务；盘上有未过期缓存时预热直接命中不重复拉。实测：清空缓存冷启动，预热 4/4 耗时 11.3s（后台），之后首屏四接口 3-24ms。保留 v2.6.26 的返回详情页进度刷新。"
+  "version": "v2.6.28",
+  "note": "平板（安卓/iOS/微信内置）换集卡一下：无缝预载在移动设备失效。根因：备用播放器 #videoBack 用 visibility:hidden，注释以为仍会解码，但移动浏览器（WebKit/安卓 WebView/微信）对不可见 video 暂停解码，readyState 卡在 1、canplay 不来，markReady 不触发 → 下一集没有预载 → 换集现拉解码所以卡。电脑浏览器宽松仍解码，故电脑无缝。修复：(1) CSS 改 visibility:hidden → opacity:0 + visibility:visible，保持可渲染照常解码首帧，不动 z-index；(2) preloadNextEpisode 增设 loadedmetadata 时静音 play() 一下强制解码首帧，随即 pause+currentTime=0+恢复 muted，play 被拒则忽略继续等 loadeddata。自检 232/233。"
 }
