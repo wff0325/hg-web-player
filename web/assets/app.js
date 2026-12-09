@@ -2244,6 +2244,27 @@
    * 短标题静止居中，长标题来回滚动；外层 #playerTitle 的 textContent 仍是完整
    * 「剧名 · 第 N 集」，与旧实现一致（测试/无障碍依赖这点）。
    */
+  /** 播放并兜底「移动端自动播放被拒」。
+   *  换集后新的 <video> 元素没有用户手势授权，iOS / 微信内置常拒绝 play()；
+   *  被拒后原来只显示播放键，但锁定状态下播放键被 CSS 隐藏（.player.locked
+   *  .player-center{opacity:0}）、点画面也只闪解锁条不播 → 停在黑场首帧 = 持续黑屏。
+   *  这里先静音重试（静音自动播放各端都允许），成功再恢复声音；仍失败才显示播放键，
+   *  且锁定状态自动解锁，保证用户能手动恢复。 */
+  function playWithFallback(el, wantMuted) {
+    const p = el.play();
+    if (!p || typeof p.then !== 'function') return;
+    p.catch(() => {
+      el.muted = true;
+      const p2 = el.play();
+      if (!p2 || typeof p2.then !== 'function') return;
+      p2.then(() => { el.muted = !!wantMuted; })
+        .catch(() => {
+          $('bigPlay').classList.remove('hide');
+          if (play.locked) setLocked(false);
+        });
+    });
+  }
+
   async function playEpisode(index) {
     if (!detail.episodes.length) return;
     // 备用播放器里已经解码好的集直接切过去；必须在 play.index 改写前判断
@@ -2281,7 +2302,7 @@
         toast(`已续播 ${fmtTime(resume)}`);
         dmAlign();
       }
-      video.play().catch(() => { $('bigPlay').classList.remove('hide'); });
+      playWithFallback(video, video.muted);
     } else {
       showHint(`正在准备 ${(play.quality || '').toUpperCase()} 片源，首次播放需服务端解密`);
       loadSource(ep.vid, play.quality, resume, true);
@@ -2379,7 +2400,7 @@
         toast(`已续播 ${fmtTime(resume)}`);
       }
       dmAlign();                 // 弹幕时间轴对齐到本集（续播点），不清屏
-      video.play().catch(() => { $('bigPlay').classList.remove('hide'); });
+      playWithFallback(video, video.muted);
     };
     dynOn(video, 'loadedmetadata', () => { hideHint(); }, { once: true });
     dynOn(video, 'loadedmetadata', onMeta, { once: true });

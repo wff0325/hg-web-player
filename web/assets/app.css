@@ -965,14 +965,7 @@ html[data-theme="light"] .mh-glow {
    改用 opacity:0 + visibility:visible：浏览器仍认为它在渲染树里、照常解码首帧。
    opacity:0 的备用视频即使默认层级更高也完全透明，视觉上看不见；
    不动 z-index（控制条/弹幕层依赖默认层级，动了会被视频盖住）。 */
-/* will-change + translateZ 让移动端提前为备用视频建立独立合成层。
-   没有它时，去掉 opacity:0 到真正上屏可能晚一帧，与「旧视频变透明」错开 → 闪黑。
-   注意：只影响渲染合成，不占解码器（解码器由 src 决定），配合 JS 切换即清旧 src，
-   不会像 v2.6.29 那样因不清 src 导致卡顿。 */
-.player video.is-back {
-  opacity: 0; visibility: visible; pointer-events: none;
-  will-change: opacity; transform: translateZ(0); backface-visibility: hidden;
-}
+.player video.is-back { opacity: 0; visibility: visible; pointer-events: none; }
 /* 锁定时隐藏全部控件，只留右上角解锁条；误触不再暂停/呼出控制栏 */
 .player.locked .player-top,
 .player.locked .player-bottom,
