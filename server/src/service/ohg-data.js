@@ -674,6 +674,30 @@ async function personWorks(userId, cursor, limit) {
   return { items, has_more: page.has_more === true, next_offset: String(page.cursor || '') };
 }
 
+/**
+ * 启动后预热首页首屏数据（后台异步，不阻塞服务启动）。
+ * 首页首屏强依赖 shortRank + 三个频道的 catalog，冷启动现拉要 ~8s；
+ * 这里在进程起来后按前端完全一致的参数拉一遍填进 SDK 缓存并落盘，
+ * 用户随后打开首页直接命中。参数必须与 web/assets/app.js 的 renderHomeFeed
+ * 保持一致，否则缓存 key 对不上、预热白做。
+ * newReleases/discover 是异步追加轨道，不预热，避免启动就打太多上游请求。
+ * 每个调用失败都吞掉，绝不影响服务可用。
+ */
+async function warmHome() {
+  const sel = { sort: ['hot_score'] };
+  const jobs = [
+    () => rank('ranklist_hot_play_sc', 6, 0, '', ''),
+    () => catalog('real', 1, 10, sel),
+    () => catalog('comic', 1, 10, sel),
+    () => catalog('ai', 1, 10, sel),
+  ];
+  const t0 = Date.now();
+  const results = await Promise.allSettled(jobs.map((f) => f()));
+  const ok = results.filter((r) => r.status === 'fulfilled').length;
+  Log.info(`首页预热完成 ${ok}/${jobs.length} 项，耗时 ${Date.now() - t0}ms（首屏可直接命中缓存）`);
+  return ok;
+}
+
 module.exports = {
   toSeries, toEpisode,
   search, suggest, hotSearch, searchCues, discover, newReleases,
@@ -681,4 +705,5 @@ module.exports = {
   rank, rankMeta, rankGroups, rankRows, ranking,
   filterPanel, shortFilter, catalog, categories, categoryLanding,
   person, personWorks, celebrities,
+  warmHome,
 };

@@ -100,6 +100,19 @@ async function main(args = process.argv.slice(2)) {
 
   await server.start(bindHost, apiPort);
 
+  // 首页冷启动预热：后台异步拉一遍首屏数据填进 SDK 缓存并落盘。
+  // 不 await、不阻塞启动——服务已就绪，用户此刻打开首页可能正好命中预热，
+  // 也可能预热还在飞（那就走原来的现拉路径，行为与以前一致，不会更慢）。
+  // 核心收益在「服务启动后隔一会儿才打开首页」的场景：缓存已就绪，秒开。
+  try {
+    const OhgData = require('./service/ohg-data');
+    Promise.resolve(OhgData.warmHome()).catch((e) => {
+      Log.warn('首页预热失败（不影响服务）：' + (e && e.message ? e.message : e));
+    });
+  } catch (e) {
+    Log.warn('首页预热未启动：' + (e && e.message ? e.message : e));
+  }
+
   // 协议巡检：后台定期真取一集，播放链路断了会直接在日志里告警。
   // 默认开启，可在 config.json 用 runtime.watch.auto=false 关掉。
   try {
