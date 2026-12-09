@@ -2441,7 +2441,12 @@
     syncOverflow();
     requestAnimationFrame(syncOverflow);
     setTimeout(syncOverflow, 300);
+    // 进度已在开头 saveProgress 落盘，这里把依赖它的界面全部重刷一遍：
+    // 选集列表（看过的集数标记）、详情页「继续观看第 N 集」按钮、
+    // 以及「我的」页继续观看列表的集数/进度条。漏掉任何一个都会显示旧的集数。
     renderEpisodes();
+    syncPlayBtn();
+    if (home.view === 'mine') renderMine();
   }
 
   function saveProgress(force) {

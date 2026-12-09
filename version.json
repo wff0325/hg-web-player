@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.25",
-  "note": "iOS 改回真全屏（原生 webkitEnterFullscreen），撤销 v2.6.22 的伪全屏。用户明确：「ios 我要的是真全屏」，我之前把「弹幕没了那怎么办」和「ios 也是假全屏」理解反了，误以为用户要伪全屏。撤销内容：#fsBtn 的 iOS 分支恢复调 v.webkitEnterFullscreen()/webkitExitFullscreen()；删除 toggleIosFullscreen/clearIosFullscreen/updateFsBtnSafe；删除 applyView 里 ios-fs/landscape 的宽高与 objectFit 分支；删除 loadedmetadata 里的伪全屏重算；删除 CSS 的 .player.ios-fs 系列样式。保留：v2.6.24 的全屏下返回退出系统全屏、全屏返回/内联样式清理、首页角标手机端小幅收紧（桌面平板不变）。验证：iOS UA 点击→enter、再点→exit；安卓全屏点 playerBack→exitFullscreen 被调用。"
+  "version": "v2.6.26",
+  "note": "返回详情页时进度相关界面实时刷新。根因：closePlayer() 保存进度、刷新了选集列表，但漏调 syncPlayBtn()，导致顶部「▶ 继续观看第 N 集」显示旧集数。修复：closePlayer 末尾统一重刷 renderEpisodes()（选集看过标记）+ syncPlayBtn()（继续观看按钮）+ 若停留在「我的」页则 renderMine()（观看历史/收藏/预约三个列表，含「看到第 N 集」文案与进度条）。"
 }
