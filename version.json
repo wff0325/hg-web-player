@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.29",
-  "note": "平板无缝换集残留一帧闪屏（v2.6.28 解决了卡但还有闪）。根因：移动合成器处理 opacity 有延迟——incoming（备用视频）从 opacity:0 变可见慢一帧，而同一帧 old.removeAttribute('src')+load() 已把旧画面清成黑，两者错开就闪一下黑；电脑合成快看不到。修复：(1) CSS 给 .player video.is-back 加 will-change:opacity + transform:translateZ(0) + backface-visibility:hidden，强制移动端提前建独立合成层，opacity 0↔1 同帧生效；(2) trySeamless 不再对换下的旧视频 removeAttribute('src')+load()，保留其最后一帧、保持透明即可，下次 preloadNextEpisode 会直接覆写 src，避免切换帧清成黑。自检 232/233。"
+  "version": "v2.6.30",
+  "note": "回退 v2.6.29 的闪屏修复。用户反馈 v2.6.29 更差：电脑端放到最后会卡一下、安卓平板微信也卡。原因：v2.6.29 为消闪屏去掉了「换下旧视频 removeAttribute(src)+load()」，导致旧视频继续占着 src/解码器，移动端（微信 WebView 尤甚）同时能持有的解码器很少，新集与下一集预载抢不到解码器反而卡顿。已回退到 v2.6.28 行为：is-back 仅 opacity:0+visibility:visible（去掉 will-change/translateZ），trySeamless 恢复切换即 removeAttribute(src)+load() 释放旧视频。保留 v2.6.28 的 kickDecode（loadedmetadata 静音 play 强制解码，解决无缝预载失效的根因）。自检 232/233。"
 }

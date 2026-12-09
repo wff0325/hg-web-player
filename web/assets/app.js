@@ -2200,10 +2200,11 @@
 
     old.pause();
     dynClear(old);
-    // 不再在这里 removeAttribute('src')+load() 清空画面：
-    // 移动端合成器处理 opacity 有延迟，此刻清成黑会和 incoming 上屏错开一帧，
-    // 闪一下黑（电脑合成快看不到）。旧视频留着上一集最后一帧、保持透明即可，
-    // 下次 preloadNextEpisode() 会直接覆写它的 src（那里会先 pause+load）。
+    // 换下的旧视频立刻释放 src 并 load() 清空：移动端（尤其微信 WebView）同时
+    // 能持有的解码器很少，旧视频若继续占着 src/解码资源，新集和下一集预载会抢不到
+    // 解码器，反而卡顿。它此刻已加 is-back 变透明，清画面看不见。
+    old.removeAttribute('src');
+    old.load();
     old.style.cssText = '';
 
     video.volume = keepVol;
