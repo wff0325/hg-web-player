@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.32",
-  "note": "锁定状态换集黑屏（关键线索：用户发现「锁屏状态才会黑屏」）。根因：换集后新的 video 元素无用户手势授权，iOS/微信拒绝 play()；原代码只显示播放键（$('bigPlay').classList.remove('hide')），但锁定状态下 .player.locked .player-center{opacity:0;pointer-events:none} 把播放键隐藏且点不了，点画面只 flashUnlock 不播 → 停在黑场首帧 = 持续黑屏。非锁定能点恢复，所以只是「闪一下」；锁定没法操作就成了黑屏。修复：新增 playWithFallback(el,wantMuted)——play() 被拒时静音重试（静音自动播放各端允许），成功再恢复声音；仍失败才显示播放键，且锁定状态自动 setLocked(false) 保证能手动恢复。替换 seamless 分支与 loadSource onMeta 两处 video.play().catch。同时回退 v2.6.31 的 will-change（用户确认无效且让电脑端末帧异常）。自检 232/233。"
+  "version": "v2.6.33",
+  "note": "内存优化：package.json 的 start 加 --max-old-space-size=160。容器（Node 24 / 512MB）默认把 V8 堆上限设到约 256MB，敢用到 200MB+ 才 GC；限制到 160MB 后 V8 更早回收。本地实测 104MB→73MB（WorkingSet），Private 138→76MB，缓存 94 条加载与首页预热均正常无 OOM。注意：wasm(Go runtime) 内存不受此参数影响，容器上预计从 212MB 降到约 150-170MB。另：容器日志「SDK 磁盘缓存已加载 0 条」说明启动时无缓存文件，若容器每次重建都不持久化，会每次冷启动现拉约 14s，需确认容器存储持久化。"
 }
