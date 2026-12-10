@@ -1,0 +1,19 @@
+{
+  "name": "minireel-web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "短剧放映厅 · 数据源对齐 minireel，服务端签名 + CENC 离线解密串流",
+  "main": "server/src/main.js",
+  "scripts": {
+    "start": "node --max-old-space-size=160 server/src/main.js",
+    "selftest": "node server/src/main.js --selftest",
+    "probe": "node server/src/main.js --probe",
+    "check": "node server/src/main.js --check",
+    "watch": "node server/src/main.js --watch",
+    "sync-constants": "node server/src/main.js --sync-constants"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "license": "MIT"
+}
