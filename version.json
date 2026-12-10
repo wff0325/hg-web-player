@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.33",
-  "note": "内存优化：package.json 的 start 加 --max-old-space-size=160。容器（Node 24 / 512MB）默认把 V8 堆上限设到约 256MB，敢用到 200MB+ 才 GC；限制到 160MB 后 V8 更早回收。本地实测 104MB→73MB（WorkingSet），Private 138→76MB，缓存 94 条加载与首页预热均正常无 OOM。注意：wasm(Go runtime) 内存不受此参数影响，容器上预计从 212MB 降到约 150-170MB。另：容器日志「SDK 磁盘缓存已加载 0 条」说明启动时无缓存文件，若容器每次重建都不持久化，会每次冷启动现拉约 14s，需确认容器存储持久化。"
+  "version": "v2.6.34",
+  "note": "内存优化：限制 Go wasm 堆。诊断：VPS 上播放解密后 RSS 240MB，其中 RssAnon 246MB = V8 堆(~93MB) + Go wasm 运行时堆(两个 40MB/35MB 大块)。Go runtime 堆只增不减、不主动归还 OS，是主要可优化项。修复：vendor/openhongguo/index.js 加载 wasm 前设 go.env.GOMEMLIMIT='128MiB' + GOGC='50'（可用环境变量 OHG_GOMEMLIMIT/OHG_GOGC 覆盖，设 off 关闭）。实测 VPS：RssAnon 246MB→124MB(-50%)，总 RSS 240MB→173MB(-28%)，峰值 301MB→256MB；播放解密耗时 4.1/6.1/1.8s 与优化前相当，性能无损。对 512MB 容器尤其有价值（占用从 47% 降到 34%）。"
 }
