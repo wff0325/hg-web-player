@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.34",
-  "note": "内存优化：限制 Go wasm 堆。诊断：VPS 上播放解密后 RSS 240MB，其中 RssAnon 246MB = V8 堆(~93MB) + Go wasm 运行时堆(两个 40MB/35MB 大块)。Go runtime 堆只增不减、不主动归还 OS，是主要可优化项。修复：vendor/openhongguo/index.js 加载 wasm 前设 go.env.GOMEMLIMIT='128MiB' + GOGC='50'（可用环境变量 OHG_GOMEMLIMIT/OHG_GOGC 覆盖，设 off 关闭）。实测 VPS：RssAnon 246MB→124MB(-50%)，总 RSS 240MB→173MB(-28%)，峰值 301MB→256MB；播放解密耗时 4.1/6.1/1.8s 与优化前相当，性能无损。对 512MB 容器尤其有价值（占用从 47% 降到 34%）。"
+  "version": "v2.6.35",
+  "note": "回退 v2.6.33/v2.6.34 的两项内存限制。用户反馈：『那些限制做了和没做没什么区别，除了引发奇怪的bug』。移除：(1) package.json start 的 --max-old-space-size=160；(2) vendor/openhongguo/index.js 的 go.env GOMEMLIMIT=128MiB + GOGC=50。理由：GOGC=50 让 GC 比默认频繁一倍，可能引发卡顿/异常；堆上限太低可能触发边界问题；实测内存数字虽然下降但用户体感无收益。保留：SDK 缓存 24MB 体积上限（v2.6.19，修 86MB 膨胀，与本次无关）。自检 232/233。"
 }

@@ -5,7 +5,7 @@
   "description": "短剧放映厅 · 数据源对齐 minireel，服务端签名 + CENC 离线解密串流",
   "main": "server/src/main.js",
   "scripts": {
-    "start": "node --max-old-space-size=160 server/src/main.js",
+    "start": "node server/src/main.js",
     "selftest": "node server/src/main.js --selftest",
     "probe": "node server/src/main.js --probe",
     "check": "node server/src/main.js --check",

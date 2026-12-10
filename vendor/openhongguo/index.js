@@ -47,14 +47,6 @@ function loadRuntime() {
     const require = createRequire(import.meta.url);
     require(join(here, 'dist', 'wasm_exec.js')); // 定义 globalThis.Go
     const go = new globalThis.Go();
-    // 限制 Go wasm 堆：Go runtime 的堆只增不减，长时间运行会累积到 100MB+ 且不主动
-    // 归还 OS。GOMEMLIMIT 让它在接近上限时强制 GC（Go 1.19+，低版本忽略无害）；
-    // GOGC=50 比默认 100 更积极。都可用环境变量覆盖，设 off 关闭。
-    // 这是「同代码 VPS 240MB、容器更紧张」的主要可优化项。
-    const gomem = process.env.OHG_GOMEMLIMIT;
-    const gogc = process.env.OHG_GOGC;
-    if (gomem !== 'off') go.env.GOMEMLIMIT = gomem || '128MiB';
-    if (gogc !== 'off') go.env.GOGC = gogc || '50';
     const bytes = await readFile(join(here, 'dist', 'openhongguo.wasm'));
     const { instance } = await WebAssembly.instantiate(bytes, go.importObject);
     go.run(instance); // Go 的 main 一直挂起，不会返回
