@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.37",
-  "note": "微信「站长认证」校验文件。域名 duanju.431234.xyz 被微信拦截，需在网站根目录放随机命名的 txt（28a87e1b0e59977b2430b9a8a2535bf0.txt，内容 8447190d3ae3c717791bbda1be17efdf743538b6）完成管理员认证。坑：原 isStaticPath 白名单不含 .txt，校验文件会掉进 API 鉴权分支返回 401，平台必然校验失败。修复：放行「根目录一层的 .txt」（只匹配单层、不含子目录，避免 web 下其它 txt 裸奔），并补 MIME['.txt'] = text/plain。本地端到端验证：HTTP 200 / text/plain; charset=utf-8 / 40 字节 / 内容逐字一致。自检 232/233。"
+  "version": "v2.6.38",
+  "note": "两个功能：①「我的预约」显示官方预计上线时间 + 预约人数；②详情页显示评分。①数据源：这两个数只有官方上新日历 newReleases 有（heat 未上线形如「84.3万人预约」、note 形如「预计12月16日上线」、publish_at 精确时间），而 ohg-data.newReleases 映射时只留了 date/series/reason，把这三个字段全丢了；getSeries 拿不到（实测 status/created_at/follow_count 都不是）。修复：补回 heat/note/publish_at/online/series_id/title；新增 upcoming() 把上新日历里今天起 8 天所有未上线作品压成扁平列表（168 条），全局缓存 10 分钟、并发 4；新增路由 /sdk/upcoming。为提速跳过 enrichRows（批量补详情），首次 6.2s→0.3s。前端 renderMine 首次进「我的」拉一次，reserveRow 按 nextId（兜底按标题）匹配，命中显示「预计12月16日上线 · 84.3万人预约」，未命中保持原文案（官方只在上线前一周预告，更早的预约没有这两个数，不编）。②评分：官方把「9.6分」放在 secondary_infos 的 kind=4 行（InfoScore），后端 meta 从未输出过 score，前端 if(m.score) 永远为假 → 详情页看不到。修复：meta 新增 score（去掉末尾「分」字，配合前端「⭐ {score}评分」模板）。顺带修 category 过滤 bug：旧条件 kind===3||r.text 等于「有文字就算分类」，把评分行、季号行、演员行全塞进分类标签，详情页那排 chip 一直很乱。自检 232/233。"
 }

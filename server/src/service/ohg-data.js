@@ -298,13 +298,101 @@ async function newReleases(query) {
   const page = await Ohg.newReleases(query || {});
   const rawItems = Array.isArray(page.items) ? page.items : [];
   const enriched = await enrichRows(rawItems.map((n) => n.series || n));
-  const items = rawItems.map((n, i) => ({
-    date: String(n.date || page.date || ''),
-    series: enriched[i] || toSeries(n.series || n),
-    reason: String(n.reason || n.label || ''),
-  }));
+  const items = rawItems.map((n, i) => {
+    // 官方返回可能是扁平结构（series_id/title/heat 直接在顶层），也可能包一层
+    // series；两种都取一遍，避免换版本后字段又丢。
+    const s = n.series || n;
+    return {
+      date: String(n.date || page.date || ''),
+      series: enriched[i] || toSeries(s),
+      reason: String(n.reason || n.label || ''),
+      // ↓ 以下四个是「预约」场景的关键展示字段，官方原样文案，不要改写：
+      //   heat  已上线是「300万热度」，未上线是「84.3万人预约」
+      //   note  未上线才有，形如「预计12月16日上线」
+      //   publish_at 精确上线时间（ISO8601，未上线才有意义）
+      //   online 是否已上线
+      heat: String(s.heat || ''),
+      note: String(s.note || ''),
+      publish_at: String(s.publish_at || ''),
+      online: s.online === true,
+      series_id: String(s.series_id || ''),
+      title: String(s.title || ''),
+    };
+  });
   return { date: page.date || '', dates: page.dates || [], count: items.length, items,
     has_more: page.has_more === true, next_offset: 0 };
+}
+
+/**
+ * 待播清单：把上新日历里「今天起所有未上线作品」压成一条扁平列表。
+ *
+ * 为什么要单独做：`getSeries` 拿不到上线时间和预约人数（实测 status/created_at/
+ * follow_count 都不是这两个数），只有 newReleases 有；而它一次只能查一天，
+ * 覆盖范围是今天前后各一周。预约列表要按 series_id 匹配，就得把整个日历扫一遍。
+ *
+ * 成本控制：日历最多 15 天，逐天查是 15 次上游请求，所以结果全局缓存 10 分钟
+ * （与用户无关，所有人共享），并把并发压到 4 个一批，避免打爆上游。
+ */
+const UPCOMING_TTL = 10 * 60e3;
+let upcomingCache = { at: 0, value: null };
+let upcomingInflight = null;
+
+async function upcoming() {
+  const now = Date.now();
+  if (upcomingCache.value && now - upcomingCache.at < UPCOMING_TTL) return upcomingCache.value;
+  if (upcomingInflight) return upcomingInflight;
+
+  upcomingInflight = (async () => {
+    // 直接调 SDK 原始接口，不走 newReleases()——那个会额外跑 enrichRows
+    // 批量补详情（每天 20+ 条要再打一次上游），而这里只需要
+    // series_id/title/heat/note/publish_at 五个字段，跳过增强能快一倍。
+    const first = await Ohg.newReleases({});
+    const today = String(first.date || '');
+    // dates 是 YYYYMMDD，字符串比较即日期比较；只取今天及以后
+    const all = (Array.isArray(first.dates) ? first.dates : []).map(String).filter(Boolean);
+    const days = all.filter((d) => !today || d >= today).slice(0, 15);
+    if (!days.length && today) days.push(today);
+
+    const pages = [first];
+    const rest = days.filter((d) => d !== today);
+    const BATCH = 4;
+    for (let i = 0; i < rest.length; i += BATCH) {
+      const chunk = rest.slice(i, i + BATCH);
+      const got = await Promise.all(chunk.map((d) => Ohg.newReleases({ date: d }).catch(() => null)));
+      for (const p of got) if (p) pages.push(p);
+    }
+
+    const seen = new Set();
+    const items = [];
+    for (const p of pages) {
+      for (const it of (p.items || [])) {
+        if (it.online === true) continue;           // 只要未上线的
+        const s = it.series || it;                  // 兼容扁平和包装两种结构
+        const sid = String(s.series_id || '');
+        if (!sid || seen.has(sid)) continue;
+        seen.add(sid);
+        items.push({
+          series_id: sid,
+          title: String(s.title || ''),
+          cover: String(s.cover_url || ''),
+          heat: String(s.heat || ''),
+          note: String(s.note || ''),
+          publish_at: String(s.publish_at || ''),
+          date: String(it.date || p.date || ''),
+        });
+      }
+    }
+    items.sort((a, b) => String(a.publish_at).localeCompare(String(b.publish_at)));
+    const value = { ok: true, date: today, scanned: pages.length, count: items.length, items };
+    upcomingCache = { at: Date.now(), value };
+    return value;
+  })();
+
+  try {
+    return await upcomingInflight;
+  } finally {
+    upcomingInflight = null;
+  }
 }
 
 /* ---------------- 详情 / 分集 / 弹幕 / 全季 ---------------- */
@@ -343,8 +431,17 @@ async function detail(seriesId) {
     safeEpisodes(seriesId),
   ]);
   const rows = Array.isArray(s.rows) ? s.rows : [];
-  const category = rows.filter((r) => r && (r.kind === 3 || r.text))
+  // 只认 kind=3（分类标签）。旧条件是 `r.kind === 3 || r.text`，等于「凡是有
+  // 文字的行都算分类」，把评分行（kind=4「9.6分」）、季号行（kind=43「第3季」）、
+  // 演员行（kind=33「演员·…」）全塞进了分类标签里，详情页那排彩色 chip 因此很乱。
+  const category = rows.filter((r) => r && r.kind === 3)
     .map((r) => String(r.text || '')).filter((t) => t !== '');
+  // 评分：官方把「9.6分」放在 secondary_infos 的 kind=4 行（InfoScore）。
+  // 前端模板是「⭐ {score}评分」，这里去掉末尾的「分」字，否则会显示成「9.6分评分」。
+  const scoreRow = rows.find((r) => r && r.kind === 4);
+  const score = scoreRow
+    ? String(scoreRow.text || '').replace(/分\s*$/, '').trim()
+    : '';
   // 演员：SDK 把 actor_ids 藏在 kind=33 行的 schema client_extra 里，
   // 解开后前端就能点演员名进主页看他的全部作品。
   const celebrities = [];
@@ -370,6 +467,7 @@ async function detail(seriesId) {
       play_cnt: Number(s.play_count || 0),
       heat: Number(s.heat || 0),
       hot: formatHeat(s.heat),
+      score,
       followed_cnt: Number(s.follow_count || 0),
       create_time: s.created_at ? Math.floor(new Date(s.created_at).getTime() / 1000) : 0,
       category,
@@ -700,7 +798,7 @@ async function warmHome() {
 
 module.exports = {
   toSeries, toEpisode,
-  search, suggest, hotSearch, searchCues, discover, newReleases,
+  search, suggest, hotSearch, searchCues, discover, newReleases, upcoming,
   detail, episodes, batch, danmaku, seasons, album, recommend,
   rank, rankMeta, rankGroups, rankRows, ranking,
   filterPanel, shortFilter, catalog, categories, categoryLanding,

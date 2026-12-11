@@ -432,6 +432,11 @@ class Server {
           data = await OhgData.discover(int(q.limit, 30)); break;
         case 'new-releases':
           data = await OhgData.newReleases(q.date ? { date: q.date } : {}); break;
+        // 待播清单：把上新日历里今天起所有未上线作品压成一条扁平列表
+        // （含官方文案「预计12月16日上线」「84.3万人预约」），供「我的预约」
+        // 按 series_id 匹配。全局缓存 10 分钟，多用户共享一次上游扫描。
+        case 'upcoming':
+          data = await OhgData.upcoming(); break;
         case 'album':
           data = await OhgData.album(String(q.album_id || q.id || '')); break;
         case 'recommend':

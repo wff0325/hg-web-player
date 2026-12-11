@@ -890,6 +890,41 @@
   /* ---------------- 我的 ---------------- */
   const ICON_USER = '<svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><circle cx="12" cy="8" r="4" fill="currentColor"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7z" fill="currentColor"/></svg>';
 
+  /* 待播信息：官方「预计12月16日上线」+「84.3万人预约」。
+     这两个数只有官方上新日历（newReleases）里有，详情接口 getSeries 拿不到
+     （status/created_at/follow_count 都不是）。后端 /sdk/upcoming 把日历里
+     今天起所有未上线作品压成一条列表并全局缓存 10 分钟，这里第一次进「我的」
+     拉一次，拿到后重渲染预约列表。
+     匹配不到就保持原文案——官方只在上线前一周内才预告，更早的预约本来就没有
+     这两个数，不能编。 */
+  let upcomingMap = null;        // series_id -> item
+  let upcomingByTitle = null;    // title -> item（老记录 nextId 不可靠时的兜底）
+  let upcomingLoading = false;
+  function loadUpcoming(done) {
+    if (upcomingMap || upcomingLoading) return;
+    upcomingLoading = true;
+    api('/sdk/upcoming', {}).then((r) => {
+      const byId = {}, byTitle = {};
+      ((r && r.items) || []).forEach((x) => {
+        const sid = String(x.series_id || '');
+        if (sid) byId[sid] = x;
+        if (x.title) byTitle[String(x.title)] = x;
+      });
+      upcomingMap = byId;
+      upcomingByTitle = byTitle;
+      if (done) done(byId);
+    }).catch(() => { upcomingMap = {}; upcomingByTitle = {}; })
+      .then(() => { upcomingLoading = false; });
+  }
+  /** 取某条预约对应那一季的官方待播信息；没有则返回 null。 */
+  function upcomingOf(r) {
+    if (!upcomingMap) return null;
+    const sid = String(r.nextId || '');
+    if (sid && sid !== 'undefined' && sid !== String(r.id) && upcomingMap[sid]) return upcomingMap[sid];
+    const t = r.nextTitle || '';
+    return (t && upcomingByTitle && upcomingByTitle[t]) || null;
+  }
+
   function renderMine() {
     const hist = records.history();
     const fav = records.favs();
@@ -960,8 +995,11 @@
     const reserveList = wrap.querySelector('#reserveList');
     const historyList = wrap.querySelector('#historyList');
     const favList = wrap.querySelector('#favList');
-    if (resvs.length) resvs.forEach((r) => reserveList.appendChild(reserveRow(r)));
-    else reserveList.innerHTML = '<div class="empty">还没有预约。在详情页点「预约下一季」，下一季上线时会提醒你</div>';
+    if (resvs.length) {
+      resvs.forEach((r) => reserveList.appendChild(reserveRow(r)));
+      // 首次进来拉一次待播信息，拿到后重渲染一遍（只在仍停留在「我的」时刷）
+      if (!upcomingMap) loadUpcoming(() => { if (home.view === 'mine') renderMine(); });
+    } else reserveList.innerHTML = '<div class="empty">还没有预约。在详情页点「预约下一季」，下一季上线时会提醒你</div>';
     if (rows.length) rows.forEach((r) => historyList.appendChild(miniRow(r, true)));
     else historyList.innerHTML = '<div class="empty">还没有观看记录，去首页挑一部吧</div>';
     if (favs.length) favs.forEach((r) => favList.appendChild(miniRow(r, false)));
@@ -1127,9 +1165,14 @@
     // 「预约的那一季」= num+1，否则在第15季点预约会显示成「已预约第15季」，
     // 看着像约了已经上线的当季（用户反馈的坑）。
     const wantNum = (r.num || 1) + 1;
+    // 未上线时优先显示官方待播信息：「预计12月16日上线 · 84.3万人预约」。
+    // 拿不到（官方还没预告）才退回原来的「已预约第 X 季 · 上线时提醒你」。
+    const up = online ? null : upcomingOf(r);
     const sub = online
       ? `第 ${r.nextNum || wantNum} ${kind}已上线 · 点开直接看`
-      : `已预约第 ${wantNum} ${kind} · 上线时提醒你`;
+      : (up && up.note
+        ? `${esc(up.note)}${up.heat ? ' · ' + esc(up.heat) : ''}`
+        : `已预约第 ${wantNum} ${kind} · 上线时提醒你`);
     node.innerHTML = `${cover}
       <div class="info">
         <div class="t">${esc(shownTitle)}</div>
