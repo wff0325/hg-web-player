@@ -2139,7 +2139,13 @@
     el.pause();
     el.playbackRate = play.speed;
     el.volume = video.volume;
-    el.muted = video.muted;
+    // 备用元素一律保持静音：它只在后台解码，绝不允许出声。
+    // 以前这里跟当前集同步 muted，预载踢帧后再「恢复静音状态」，iOS 上
+    // pause() 有时要等一帧才真正生效，这段空档里下一集的声音就跟着漏出来，
+    // 和当前集混在一起 = 用户听到的「两个声音」。换集时 trySeamless 会把
+    // 声音状态重新写回去，所以这里不需要提前同步。
+    el.muted = true;
+    let kicked = false;           // 每次换源只踢一次解码，避免反复 play 把声音反复带出来
     const markReady = () => {
       if (token !== nextPreloadToken || el !== videoBack || el.readyState < 2) return;
       nextPreloaded = { vid, quality: play.quality, el };
@@ -2152,7 +2158,9 @@
     // 静音 play() 一下强制它解码首帧（静音可绕过自动播放限制），解码后立刻暂停归零。
     // play 被拒也不影响：load() 本身仍可能触发 loadeddata，走原来的路径。
     const kickDecode = () => {
+      if (kicked) return;
       if (token !== nextPreloadToken || el !== videoBack) return;
+      kicked = true;
       el.muted = true;
       const p = el.play();
       if (p && p.then) {
@@ -2160,10 +2168,19 @@
           if (token !== nextPreloadToken || el !== videoBack) return;
           el.pause();
           try { el.currentTime = 0; } catch (e) { /* 元数据未就绪时忽略 */ }
-          el.muted = video.muted;   // 恢复：换集时会用当前音量，别把用户静音状态带过去
+          // pause() 在 iOS / 微信内置上偶尔要等一帧才真正停下；这期间元素
+          // 仍是「在播」状态。下一帧再确认一次，还在播就强制静音并补一次
+          // pause，保证它不会带着声音继续往下播。
+          setTimeout(() => {
+            if (el !== videoBack) return;      // 已经换上去当当前集了，别动它
+            if (el.paused) return;
+            el.muted = true;
+            el.pause();
+          }, 80);
         }).catch(() => {
-          el.muted = video.muted;
-          /* 自动播放被拒，忽略，继续等 loadeddata / canplay */
+          /* 自动播放被拒：保持静音，继续等 loadeddata / canplay。
+             这里绝不能解除静音——被拒的 play() 在部分机型上会延后生效，
+             一旦延后成功就是「静音开播 → 立刻恢复有声」，正好是两个声音的来源。 */
         });
       }
     };
@@ -2201,6 +2218,9 @@
     videoBack = old;
     nextPreloaded = null;
 
+    // 先静音再暂停：iOS / 微信内置上 pause() 偶有一帧延迟，先掐掉声音
+    // 才能保证「旧集不会和新集同时出声」。旧元素随后整段释放，不需要恢复声音。
+    old.muted = true;
     old.pause();
     dynClear(old);
     // 换下的旧视频立刻释放 src 并 load() 清空：移动端（尤其微信 WebView）同时
@@ -2213,6 +2233,13 @@
     video.volume = keepVol;
     video.muted = keepMuted;
     video.playbackRate = play.speed;
+    // 兜底：pause() 万一没在当帧生效，下一帧再确认旧元素确实停了。
+    // 它此刻已经是 videoBack，仍在播就等于「旧集声音」跟着新集一起响。
+    setTimeout(() => {
+      if (old !== videoBack || old.paused) return;
+      old.muted = true;
+      old.pause();
+    }, 80);
     hideHint();
 
     // 无缝换集绕过了 loadSource 的解码兜底：如果这一集是 HEVC(hvc1)，
@@ -2475,6 +2502,7 @@
     video.removeAttribute('src');
     video.load();
     dynClear(video);
+    videoBack.muted = true;    // 先掐声音再停：iOS 上 pause() 可能晚一帧才生效
     videoBack.pause();
     videoBack.removeAttribute('src');
     videoBack.load();
@@ -3856,10 +3884,21 @@
     else { video.pause(); }
     showControls();
   }
+  /* 备用元素静音守卫：它只该在后台「静音解码」，任何时候开始有声播放都说明
+     状态串了（iOS / 微信内置上 pause() 有延迟、延后的 play() 会迟到生效）。
+     一旦发现非当前元素在出声，立刻掐掉，宁可少一次预载也不要两个声音。 */
+  function onBackPlayGuard(e) {
+    const t = e.target;
+    if (t === video) return;   // 当前集，正常播
+    if (t.muted) return;       // 静音踢帧，允许
+    t.muted = true;
+    t.pause();
+  }
   for (const el of [video, videoBack]) {
     el.addEventListener('timeupdate', onVideoTimeUpdate);
     el.addEventListener('progress', onVideoProgress);
     el.addEventListener('play', onVideoPlay);
+    el.addEventListener('play', onBackPlayGuard);
     el.addEventListener('pause', onVideoPause);
     el.addEventListener('ended', onVideoEnded);
     el.addEventListener('click', onVideoClick);

@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.35",
-  "note": "回退 v2.6.33/v2.6.34 的两项内存限制。用户反馈：『那些限制做了和没做没什么区别，除了引发奇怪的bug』。移除：(1) package.json start 的 --max-old-space-size=160；(2) vendor/openhongguo/index.js 的 go.env GOMEMLIMIT=128MiB + GOGC=50。理由：GOGC=50 让 GC 比默认频繁一倍，可能引发卡顿/异常；堆上限太低可能触发边界问题；实测内存数字虽然下降但用户体感无收益。保留：SDK 缓存 24MB 体积上限（v2.6.19，修 86MB 膨胀，与本次无关）。自检 232/233。"
+  "version": "v2.6.36",
+  "note": "iOS 双声 + 微信自动下一集整页重载（基于 v2.6.35，前端 app.js 自 v2.6.32 起未变）。根因都在「预载踢帧」：preloadNextEpisode 里 kickDecode 为了让备用 video 解码首帧，先 el.muted=true 再 play()，播放后 pause() 并「恢复 el.muted = video.muted」——iOS/微信内置的 pause() 有一帧延迟，且被拒的 play() 可能延后生效，于是下一集在后台带着声音继续播：和当前集混音 = 用户听到的两个声音；那一路还会「重复播放」（每次 loadedmetadata 都重新 play、currentTime 归零再播）。两路全速解码 + 一路多出来的播放，正好在「看完一集切下一集」时把微信 WebView 压到重载，而 playEpisode 已把 hash 换成 #/w/id/下一集，所以重载后停在「下一集的播放链接」上。修复：①备用元素永远静音（不再跟当前集同步 muted，换集时由 trySeamless 写回声音状态）；②kickDecode 每次换源只踢一次（kicked 标志），pause 后保持静音，80ms 后再确认是否真的停了，没停就强制静音补 pause；③trySeamless 先 old.muted=true 再 pause，下一帧复查旧元素确实停止；④新增 onBackPlayGuard：非当前元素一旦开始「有声」播放，立刻静音 + pause（宁可少一次预载也不要两个声音）；⑤closePlayer 关播放器时先静音再停备用元素。自检 232/233。"
 }
