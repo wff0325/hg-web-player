@@ -10,6 +10,8 @@
  */
 const Ohg = require('./ohg');
 const Log = require('../util/log');
+// 官网 SSR：App 的 video_detail 里没有评分，评分只在官网 seriesSocialInfo。
+const Ssr = require('./ssr');
 
 /* ---------------- 通用转换 ---------------- */
 
@@ -426,9 +428,13 @@ async function safeEpisodes(seriesId) {
 }
 
 async function detail(seriesId) {
-  const [s, eps] = await Promise.all([
+  // 三路并行：App 详情 + 分集 + 官网评分。
+  // 官网那路有 30 分钟缓存、失败就返回 null，绝不拖累主流程；
+  // 之所以不「等发现没评分再去抓」，是因为那样会串行多 1~2 秒。
+  const [s, eps, ssrSocial] = await Promise.all([
     Ohg.getSeries(String(seriesId)),
     safeEpisodes(seriesId),
+    Ssr.score(seriesId).catch(() => null),
   ]);
   const rows = Array.isArray(s.rows) ? s.rows : [];
   // 只认 kind=3（分类标签）。旧条件是 `r.kind === 3 || r.text`，等于「凡是有
@@ -438,10 +444,17 @@ async function detail(seriesId) {
     .map((r) => String(r.text || '')).filter((t) => t !== '');
   // 评分：官方把「9.6分」放在 secondary_infos 的 kind=4 行（InfoScore）。
   // 前端模板是「⭐ {score}评分」，这里去掉末尾的「分」字，否则会显示成「9.6分评分」。
+  // 注意 kind=4 只覆盖一部分剧（90 部真人剧里只有 7 部有），漫剧则一条都没有；
+  // 这些剧的评分只能从官网 SSR 的 seriesSocialInfo 补（见 ssr.score）。
   const scoreRow = rows.find((r) => r && r.kind === 4);
-  const score = scoreRow
+  let score = scoreRow
     ? String(scoreRow.text || '').replace(/分\s*$/, '').trim()
     : '';
+  let scoreCnt = 0;
+  if (ssrSocial) {
+    if (!score && ssrSocial.score) score = ssrSocial.score;
+    scoreCnt = Number(ssrSocial.count) || 0;
+  }
   // 演员：SDK 把 actor_ids 藏在 kind=33 行的 schema client_extra 里，
   // 解开后前端就能点演员名进主页看他的全部作品。
   const celebrities = [];
@@ -468,6 +481,7 @@ async function detail(seriesId) {
       heat: Number(s.heat || 0),
       hot: formatHeat(s.heat),
       score,
+      score_cnt: scoreCnt,
       followed_cnt: Number(s.follow_count || 0),
       create_time: s.created_at ? Math.floor(new Date(s.created_at).getTime() / 1000) : 0,
       category,

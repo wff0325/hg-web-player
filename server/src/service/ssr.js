@@ -96,11 +96,11 @@ function normalize(row) {
   };
 }
 
-async function fetchHtml(url) {
+async function fetchHtml(url, timeoutMs) {
   const res = await Http.send({
     url,
     method: 'GET',
-    timeoutMs: 15000,
+    timeoutMs: timeoutMs || 15000,
     headers: { 'User-Agent': UA, 'Accept-Language': 'zh-CN,zh;q=0.9', Referer: BASE + '/' },
   });
   if (res.status !== 200) throw new Error('官网 HTTP ' + res.status);
@@ -236,4 +236,54 @@ async function detail(seriesId) {
   };
 }
 
-module.exports = { catalog, rank, detail, CHANNELS, routerData, normalize };
+/**
+ * 在 _ROUTER_DATA 里按 key 深度查找。
+ * 不依赖 loader 的 key 命名（detail_page / detail_ 之类），官网改版也能命中。
+ */
+function findDeep(node, key, depth) {
+  if (!node || typeof node !== 'object' || (depth || 0) > 6) return null;
+  if (node[key] && typeof node[key] === 'object') return node[key];
+  for (const k of Object.keys(node)) {
+    const r = findDeep(node[k], key, (depth || 0) + 1);
+    if (r) return r;
+  }
+  return null;
+}
+
+/** 评分缓存：评分变化很慢，30 分钟足够；详情页每次打开都要用，必须缓存。 */
+const SCORE_TTL = 30 * 60e3;
+const scoreCache = new Map();
+
+/**
+ * 只取评分（连带点赞/收藏/榜单名次），不解析分集。
+ *
+ * 为什么单独做：App 的 video_detail 接口**根本没有评分字段**——把 720KB 原始
+ * 报文逐字段扫过，只有 hot_score(热度) 和 digg_cnt(点赞)，没有 rating。
+ * 评分只在官网 SSR 的 seriesSocialInfo 里（rating / rating_count），
+ * 漫剧、真人剧都有（实测漫剧「贴地武夫」8.9 分 / 11990 人评分）。
+ * 所以这里单独抓一次详情页 HTML，按 series_id 缓存 30 分钟。
+ */
+async function score(seriesId) {
+  const sid = String(seriesId || '').trim();
+  if (!/^\d{1,32}$/.test(sid)) return null;
+  const hit = scoreCache.get(sid);
+  if (hit && Date.now() - hit.at < SCORE_TTL) return hit.value;
+  // 3 秒超时：这一路只是「锦上添花」，官网慢/挂掉时不能让详情页跟着等。
+  // 失败由调用方 catch 成 null，页面照常打开，只是没有评分。
+  const html = await fetchHtml(`${BASE}/detail?series_id=${sid}`, 3000);
+  const data = routerData(html);
+  const social = findDeep(data, 'seriesSocialInfo') || {};
+  const rating = Number(social.rating);
+  const value = {
+    score: Number.isFinite(rating) && rating > 0 ? String(rating) : '',
+    count: Number(social.rating_count) || 0,
+    like: Number(social.series_like_count) || 0,
+    fav: Number(social.series_favorite_count) || 0,
+    rank: String(social.rank_label || ''),
+  };
+  scoreCache.set(sid, { at: Date.now(), value });
+  if (scoreCache.size > 300) scoreCache.delete(scoreCache.keys().next().value);
+  return value;
+}
+
+module.exports = { catalog, rank, detail, score, CHANNELS, routerData, normalize };

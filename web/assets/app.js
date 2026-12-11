@@ -916,13 +916,22 @@
     }).catch(() => { upcomingMap = {}; upcomingByTitle = {}; })
       .then(() => { upcomingLoading = false; });
   }
-  /** 取某条预约对应那一季的官方待播信息；没有则返回 null。 */
+  /** 取某条预约对应那一季的官方待播信息；没有则返回 null。
+   *
+   *  绝不能只信 nextId：实测有预约记录的 nextId 指向了**别的剧**（「真实千金宝…
+   *  第十八季」那条显示成了「聚宝仙盆之杂灵根才是真BOSS第十八季」的预约人数）。
+   *  这个字段本来就被标记过不可靠（旧版本错存过 undefined / 当前季 id），
+   *  所以 id 命中后必须再用季名核对一遍，对不上就退回按季名精确匹配；
+   *  都对不上宁可不显示，也不能把别的剧的预约人数挂在这部剧上。 */
   function upcomingOf(r) {
     if (!upcomingMap) return null;
+    const want = String(r.nextTitle || '').trim();
     const sid = String(r.nextId || '');
-    if (sid && sid !== 'undefined' && sid !== String(r.id) && upcomingMap[sid]) return upcomingMap[sid];
-    const t = r.nextTitle || '';
-    return (t && upcomingByTitle && upcomingByTitle[t]) || null;
+    const byId = (sid && sid !== 'undefined' && sid !== String(r.id)) ? upcomingMap[sid] : null;
+    // id 命中且季名一致（或两边都没有季名）才采信
+    if (byId && (!want || !byId.title || byId.title === want)) return byId;
+    const byTitle = (want && upcomingByTitle) ? upcomingByTitle[want] : null;
+    return byTitle || null;
   }
 
   function renderMine() {
