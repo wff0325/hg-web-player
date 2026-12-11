@@ -66,6 +66,7 @@ MIME['.svg'] = 'image/svg+xml';
 MIME['.png'] = 'image/png';
 MIME['.ico'] = 'image/x-icon';
 MIME['.mp4'] = 'video/mp4';
+MIME['.txt'] = 'text/plain; charset=utf-8';
 // APK：Android TV 端在线更新从这里下载。必须能被 isStaticPath 命中，
 // 否则 4.3 设备拿不到安装包（GitHub 的 ECDSA 证书在 4.3 上握手必失败）。
 MIME['.apk'] = 'application/vnd.android.package-archive';
@@ -86,6 +87,11 @@ function isStaticPath(pathname) {
   // 注意路径是 /tv/ 而不是根 /release.json：站点前面有 nginx/Plesk，
   // 根目录若存在同名文件会被 nginx 静态直出，永远到不了这里。
   if (pathname === '/tv/release.json') return true;
+  // 根目录的 txt 校验文件（微信「站长认证」等平台要求把随机命名的 txt 放到
+  // 网站根目录，靠它访问 https://域名/<随机>.txt 比对内容）。
+  // 只放行根目录一层、且只放行 .txt：不放子目录，避免 web 下其它 txt 裸奔。
+  // 不放行的话 .txt 会掉进 API 鉴权分支返回 401，平台校验必然失败。
+  if (/^\/[^/]+\.txt$/i.test(pathname)) return true;
   return /\.(html|js|mjs|css|svg|png|jpg|jpeg|gif|ico|webp|woff2?|ttf|map|apk)$/i.test(pathname);
 }
 

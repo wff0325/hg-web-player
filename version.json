@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.36",
-  "note": "iOS 双声 + 微信自动下一集整页重载（基于 v2.6.35，前端 app.js 自 v2.6.32 起未变）。根因都在「预载踢帧」：preloadNextEpisode 里 kickDecode 为了让备用 video 解码首帧，先 el.muted=true 再 play()，播放后 pause() 并「恢复 el.muted = video.muted」——iOS/微信内置的 pause() 有一帧延迟，且被拒的 play() 可能延后生效，于是下一集在后台带着声音继续播：和当前集混音 = 用户听到的两个声音；那一路还会「重复播放」（每次 loadedmetadata 都重新 play、currentTime 归零再播）。两路全速解码 + 一路多出来的播放，正好在「看完一集切下一集」时把微信 WebView 压到重载，而 playEpisode 已把 hash 换成 #/w/id/下一集，所以重载后停在「下一集的播放链接」上。修复：①备用元素永远静音（不再跟当前集同步 muted，换集时由 trySeamless 写回声音状态）；②kickDecode 每次换源只踢一次（kicked 标志），pause 后保持静音，80ms 后再确认是否真的停了，没停就强制静音补 pause；③trySeamless 先 old.muted=true 再 pause，下一帧复查旧元素确实停止；④新增 onBackPlayGuard：非当前元素一旦开始「有声」播放，立刻静音 + pause（宁可少一次预载也不要两个声音）；⑤closePlayer 关播放器时先静音再停备用元素。自检 232/233。"
+  "version": "v2.6.37",
+  "note": "微信「站长认证」校验文件。域名 duanju.431234.xyz 被微信拦截，需在网站根目录放随机命名的 txt（28a87e1b0e59977b2430b9a8a2535bf0.txt，内容 8447190d3ae3c717791bbda1be17efdf743538b6）完成管理员认证。坑：原 isStaticPath 白名单不含 .txt，校验文件会掉进 API 鉴权分支返回 401，平台必然校验失败。修复：放行「根目录一层的 .txt」（只匹配单层、不含子目录，避免 web 下其它 txt 裸奔），并补 MIME['.txt'] = text/plain。本地端到端验证：HTTP 200 / text/plain; charset=utf-8 / 40 字节 / 内容逐字一致。自检 232/233。"
 }
