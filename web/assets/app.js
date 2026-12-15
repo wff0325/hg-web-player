@@ -2219,6 +2219,10 @@
         p.then(() => {
           if (token !== nextPreloadToken || el !== videoBack) return;
           el.pause();
+          // iOS 上 play() 的 promise resolve 时视频往往已经推进了几百毫秒，
+          // 这里必须归零，否则备用元素会带着残值被 trySeamless 换上去，
+          // 新集一开播进度条就在中间甚至直接跳完（2026-12-15 修的 iOS bug）。
+          // seekable 为空时赋值会被浏览器忽略，所以放在 try 里且随后校验。
           try { el.currentTime = 0; } catch (e) { /* 元数据未就绪时忽略 */ }
           // pause() 在 iOS / 微信内置上偶尔要等一帧才真正停下；这期间元素
           // 仍是「在播」状态。下一帧再确认一次，还在播就强制静音并补一次
@@ -2285,6 +2289,23 @@
     video.volume = keepVol;
     video.muted = keepMuted;
     video.playbackRate = play.speed;
+    // 新集必须从 0 开始。
+    //
+    // 为什么需要显式归零：备用元素为了踢解码在后台静音 play() 过一段
+    // （见 kickDecode），它的 currentTime 是那次播放留下的残值。iOS WebKit
+    // 上「pause() 之后设 currentTime=0」是异步的，如果 trySeamless 恰好在这
+    // 之前换上来，新集就带着残值开播——用户看到的正是「换下一集进度条直接
+    // 跳到中间甚至结尾」。这里在换完身份、下一帧前强制归零。
+    // seekable 未就绪时赋值会被静默忽略，所以 loadedmetadata 里再补一次。
+    // 注意：playEpisode 里如果命中「续播」，会在随后 seek 到历史进度；
+    // 那时 video.currentTime 已 > 0，下面的守卫会放过它，不会把续播打回 0。
+    const seekToZero = () => {
+      if (video !== incoming) return;   // 期间又换集了，别动别人的进度
+      if (video.currentTime > 0.5) return;  // 续播已经设过位置，别覆盖
+      try { video.currentTime = 0; } catch (e) { /* 元数据未就绪，下面再补 */ }
+    };
+    seekToZero();
+    dynOn(video, 'loadedmetadata', seekToZero, { once: true });
     // 兜底：pause() 万一没在当帧生效，下一帧再确认旧元素确实停了。
     // 它此刻已经是 videoBack，仍在播就等于「旧集声音」跟着新集一起响。
     setTimeout(() => {
@@ -3070,6 +3091,10 @@
      - title/base/num：当前剧的剧名、去季号基名、当前季号（来自 currentSeason）
      - 开启多设备同步后，预约的新增/取消/销账都会同步到同一码的其它设备。 */
   const RES_KEY = 'mr.reservations';
+  // 上线提醒横幅本次会话是否已弹过。声明放在这里（而不是 showSeasonNotify 旁边），
+  // 是因为 consumeReservation 也要重置它，而 consumeReservation 定义更靠前，
+  // 放在后面会形成 TDZ 引用。
+  let notifyBannerShown = false;
   function reservations() { return store.get(RES_KEY, {}); }
   let suppressResvSync = false;   // 拉取远端时不回推，避免回环
   function saveReservations(r) {
@@ -3126,23 +3151,53 @@
   /**
    * 真的开播某一季时调用：如果这正是某条预约等来的新季，就把预约销掉。
    * 用户要求「播放后我的预约自动消失」，而光弹提醒不算完成。
+   *
+   * 匹配分三级，从严到松（2026-12-15 修 bug：只认 nextId 太严，导致
+   * 「我的预约」里的记录在用户看过之后仍然挂着，上线弹窗也反复弹）：
+   *   1) 预约记下的 nextId 正好是正在播的这部剧 —— 最准，原逻辑；
+   *   2) 正在播的就是当初预约时的那部剧（sid === 预约键）—— 用户直接看了当季；
+   *   3) nextId 为空或脏数据（历史上曾错存成当前季 id），
+   *      且正在播的这部剧和预约记录的剧名/基名对得上 —— 兜底。
+   * 命中任一级就销账，并把新季名用作提示文案。
    */
   function consumeReservation(seriesId) {
     if (!seriesId) return false;
+    const sid = String(seriesId);
     const all = reservations();
     let hitKey = null;
     Object.keys(all).forEach((k) => {
       const r = all[k];
-      if (r && r.nextId && String(r.nextId) === String(seriesId)) hitKey = k;
+      if (!r) return;
+      // 1) 预约时记下的下一季 id 就是它
+      if (r.nextId && String(r.nextId) !== 'undefined' && String(r.nextId) === sid) {
+        hitKey = k;
+        return;
+      }
+      // 2) 正在播的就是当初预约的那部剧本身
+      if (String(k) === sid) { hitKey = k; return; }
+      // 3) nextId 缺失/脏，按剧名兜底：正在播的标题与预约记的标题或下一季名一致
+      if (hitKey === null && detail && detail.meta) {
+        const cur = String(detail.meta.title || '').trim();
+        if (cur !== '') {
+          const want = [r.nextTitle, r.title].map((s) => String(s || '').trim()).filter(Boolean);
+          if (want.indexOf(cur) >= 0) hitKey = k;
+        }
+      }
     });
     if (!hitKey) return false;
     // 提示用新季名（预约记录里的 title 是当初预约时的旧季）
-    const title = all[hitKey].nextTitle || all[hitKey].title || '';
+    const rec = all[hitKey];
+    const title = rec.nextTitle || rec.title || '';
     delete all[hitKey];
     saveReservations(all);
     syncPushDelete('resv', hitKey);   // 销账同步到其它设备
     toast(`《${title}》已开播，预约完成`);
     syncReserveBtn();
+    // 顶部上线提醒若还挂着这条，一并收掉，否则用户点了播放还看到「已上线」横幅
+    const banner = $('seasonNotify');
+    if (banner && !banner.hidden) banner.hidden = true;
+    // 允许后续还有别的预约能弹横幅（同一次会话里不该只弹一次就锁死）
+    notifyBannerShown = false;
     if (home.view === 'mine') renderMine();
     return true;
   }
@@ -3159,6 +3214,21 @@
       if (!r || !r.base) continue;
       const curNum = r.num || 1;
       let found = null;
+
+      // 先看播放历史：这部剧用户已经看过（当季或等来的新季），预约就该销掉，
+      // 不该再留在「我的预约」里、也不该再弹上线提醒。
+      // 这是 2026-12-15 修的 bug：以前只在 playEpisode 里按 nextId 精确匹配销账，
+      // 用户从别的入口（榜单/搜索/收藏）看过的剧，预约记录会一直挂着。
+      const hist = records.history();
+      const seenNew = r.nextId && hist[String(r.nextId)];
+      const seenCur = hist[String(sid)];
+      if (seenNew || seenCur) {
+        delete all[sid];
+        saveReservations(all);
+        syncPushDelete('resv', sid);
+        continue;
+      }
+
       // 与全季、连播同一个数据源：官方 /series-seasons，不再用 /search 猜标题
       try {
         const resp = await api('/series-seasons', { series_id: sid });
@@ -3188,7 +3258,10 @@
             if (target.cover) all[sid].nextCover = target.cover;
             if (!target.upcoming) {
               all[sid].online = true;
-              found = { seriesId: nextSid, title: target.title, num: tNum, cover: target.cover, reserved: r };
+              // reservedKey：预约记录在 all 里的键，showSeasonNotify 要拿它回查
+              // 「这条预约是否还在」，否则预约被销账后仍会弹旧横幅。
+              found = { seriesId: nextSid, title: target.title, num: tNum,
+                cover: target.cover, reserved: r, reservedKey: sid };
             } else {
               all[sid].online = false;   // 还没上线，只更新名字
             }
@@ -3204,15 +3277,27 @@
   }
 
   /** 打开页面时的下一季提醒：命中则弹横幅，可点进去看。 */
-  let notifyBannerShown = false;
   function showSeasonNotify(hits) {
     if (notifyBannerShown || hits.length === 0) return;
-    notifyBannerShown = true;
-    const h = hits[0];
-    // 只弹，不标记：用户没真正播放就关掉页面，下次打开还要再提醒。
-    // 预约的销账放到 playEpisode 里（真的开播了才算完成）。
     const banner = $('seasonNotify');
     if (!banner) return;
+    // 弹之前再确认一次：这条预约还在不在。checkReservedSeasons 是异步的，
+    // 等待期间用户可能已经从别的入口把这部剧播了、预约被 consumeReservation 销掉。
+    // 不重新确认就会给一个「已经处理完」的预约弹横幅（2026-12-15 修的重复弹窗 bug）。
+    const all = reservations();
+    const live = hits.filter((h) => {
+      const rec = all[h.reservedKey];
+      if (!rec) return false;                 // 记录已被销账 → 不该再提醒
+      // 正在播的这部剧已经被看过（播放历史里有它）→ 视为已完成，不再弹
+      const hist = records.history();
+      if (h.seriesId && hist[h.seriesId]) return false;
+      return true;
+    });
+    if (live.length === 0) { notifyBannerShown = true; return; }
+    notifyBannerShown = true;
+    const h = live[0];
+    // 只弹，不标记：用户没真正播放就关掉页面，下次打开还要再提醒。
+    // 预约的销账放到 playEpisode 里（真的开播了才算完成）。
     const txt = banner.querySelector('.sn-text');
     if (txt) txt.textContent = `你预约的《${h.title}》已上线`;
     banner.hidden = false;
@@ -4230,6 +4315,8 @@
     };
     records.setFavs(fav);
     syncFavBtn();
+    // 「我的」页正在显示时立刻重渲染，否则收藏/取消收藏后列表要刷新页面才变
+    if (home.view === 'mine') renderMine();
     if (fav[detail.seriesId]) syncPushKind('favs');            // 收藏：整条上报
     else syncPushDelete('favs', detail.seriesId);              // 取消收藏：墓碑同步删除
   });
