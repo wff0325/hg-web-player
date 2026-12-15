@@ -960,11 +960,39 @@ html[data-theme="light"] .mh-glow {
    这里改用 CSS 铺满 + 滚出可视区，DOM 完整保留。
    html/body 的 overflow 由 JS 在进入/退出时切换，配合 100dvh 处理 iOS 地址栏。 */
 .player.ios-fs {
-  position: fixed; inset: 0; width: 100%; height: 100%;
-  height: 100dvh;           /* iOS 15+ 支持；不支持时上面 100% 兜底 */
-  z-index: 9999;            /* 压过 toast / 对话框，全屏时不该被遮挡 */
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  width: 100vw; height: 100vh;      /* 老 iOS 兜底 */
+  width: 100%; height: 100%;
+  height: 100dvh;                   /* iOS 15+ 支持；不支持时上面兜底 */
+  z-index: 9999;                    /* 压过 toast / 对话框，全屏时不该被遮挡 */
+  background: #000;
+  /* safe-area 在伪全屏里不要留白，否则四周会有黑边 */
+  padding: 0; margin: 0;
 }
-body.ios-fs-lock { overflow: hidden; position: fixed; width: 100%; height: 100%; }
+/* standalone（添加到主屏幕）模式下没有地址栏，100dvh 就是真实可视高度 */
+body.ios-fs-lock {
+  overflow: hidden;
+  position: fixed;
+  top: 0; left: 0; right: 0; bottom: 0;
+  width: 100%;
+  height: 100%;
+}
+/* iOS 伪全屏的横屏自动旋转。
+   原生 webkitEnterFullscreen() 由 iOS 自己把视频转成横屏；纯 CSS 伪全屏不会，
+   竖着拿手机看横板短剧就只看到中间一小条，两边全是黑边——这就是
+   「全屏了但没自动旋转」的原因。
+   这里把整个 .player 绕屏幕中心转 90°，宽高对调成「屏幕高 × 屏幕宽」，
+   转完正好铺满竖屏可视区，观感等同横屏全屏，DOM 依然完整（弹幕 / 连播都在）。
+   底部控制栏在 .player 内部，跟着一起转，手指位置也自然。
+   只在「设备竖持 + 视频是横板」时加 .ios-fs-rot，横持时不需要。 */
+.player.ios-fs.ios-fs-rot {
+  width: 100vh; height: 100vw;      /* 老 iOS 兜底 */
+  width: 100dvh; height: 100dvw;
+  top: 50%; left: 50%; right: auto; bottom: auto;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+}
 /* 绝对定位 + margin:auto 居中：旋转时由 JS 直接改宽高，转完仍然居中 */
 .player video {
   position: absolute; inset: 0; margin: auto;

@@ -2544,6 +2544,11 @@
       playWithFallback(video, video.muted);
     };
     dynOn(video, 'loadedmetadata', () => { hideHint(); }, { once: true });
+    // 元数据到了才有 videoWidth/videoHeight，横竖板方向这一刻才判得准，
+    // 伪全屏里要重新决定是否自动旋转（详见 updateIosFsRotate）
+    dynOn(video, 'loadedmetadata', () => {
+      if (player.classList.contains('ios-fs')) updateIosFsRotate();
+    }, { once: true });
     dynOn(video, 'loadedmetadata', onMeta, { once: true });
     dynOn(video, 'playing', () => {
       hideHint();
@@ -2599,6 +2604,7 @@
     // 回到详情页后整页滚不动。
     if (player.classList.contains('ios-fs')) {
       player.classList.remove('ios-fs');
+      player.classList.remove('ios-fs-rot');   // 自动旋转也要一起摘
       document.body.classList.remove('ios-fs-lock');
     }
     saveProgress();
@@ -3457,12 +3463,18 @@
       video.style.transform = '';
       return;
     }
-    const box = player.getBoundingClientRect();
+    // 用 offsetWidth/offsetHeight（布局尺寸），不能用 getBoundingClientRect：
+    // iOS 伪全屏的 .ios-fs-rot 会把整个播放器 transform: rotate(90deg)，
+    // 此时 getBoundingClientRect 返回的是「变换后」的包围盒，宽高已对调，
+    // 拿它算 swap 会把尺寸算反，画面直接被拉扁/裁掉——这就是旋转在
+    // iOS 伪全屏下表现异常的原因。
+    const bw = player.offsetWidth;
+    const bh = player.offsetHeight;
     // 播放器还没显示（尺寸为 0）时不量，等 playEpisode 里再算一次
-    if (!box.width || !box.height) return;
+    if (!bw || !bh) return;
     const swap = rot === 90 || rot === 270;
-    video.style.width = swap ? box.height + 'px' : '';
-    video.style.height = swap ? box.width + 'px' : '';
+    video.style.width = swap ? bh + 'px' : '';
+    video.style.height = swap ? bw + 'px' : '';
     video.style.transform = 'rotate(' + rot + 'deg)';
   }
 
@@ -3470,6 +3482,8 @@
     Object.assign(play.view, patch);
     store.set('mr.view', play.view);
     applyView();
+    // 手动改了旋转/画面，自动旋转要立刻重新让路或接手
+    if (player.classList.contains('ios-fs')) updateIosFsRotate();
     renderToolsMenu();
   }
 
@@ -4263,15 +4277,38 @@
   const isStandalone = () => (window.navigator.standalone === true)
     || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
 
+  /** resize / orientationchange 只绑一次，别每次进全屏都堆监听 */
+  let iosFsRotBound = false;
+
   /** 进入 iOS 伪全屏。 */
   function enterIosFs() {
     player.classList.add('ios-fs');
     document.body.classList.add('ios-fs-lock');
     // standalone 模式下没有地址栏可收，也不需要滚动触发；
     // 浏览器内则滚一下尽量把地址栏顶上去。
-    if (!isStandalone()) window.scrollTo(0, 1);
+    // scrollTo 在个别 iOS 版本会抛异常，别让它中断后面的尺寸重算。
+    if (!isStandalone()) {
+      try { window.scrollTo(0, 1); } catch (e) { /* 忽略 */ }
+    }
     updateFsBtn();
-    if (!player.hidden) applyView();
+    // 伪全屏改了容器尺寸，旋转画面必须按新尺寸重算。
+    // 这里不判 player.hidden：全屏按钮只有在播放器显示时才可点，
+    // 加了守卫反而会在某些时序下跳过重算，表现为「点了没反应」。
+    applyView();
+    // 兜底：iOS 上 fixed 定位的元素偶尔要在下一帧再确认一次尺寸，
+    // 否则首次点全屏画面不铺满，看起来就像没生效。
+    requestAnimationFrame(() => { if (player.classList.contains('ios-fs')) applyView(); });
+    // 横板视频 + 竖持手机 → 自动转 90°，否则只能看到中间一条
+    updateIosFsRotate();
+    // 转屏 / 转动手机后要重新判定一次
+    if (!iosFsRotBound) {
+      iosFsRotBound = true;
+      window.addEventListener('resize', updateIosFsRotate);
+      window.addEventListener('orientationchange', () => {
+        // orientationchange 触发时尺寸还没更新，推迟到下一帧再量
+        setTimeout(updateIosFsRotate, 180);
+      });
+    }
     // Safari 浏览器内首次全屏时提示一次「添加到主屏幕可以真全屏」。
     // 只提示一次（记在 localStorage），别每次都弹——用户知道就行。
     if (!isStandalone() && store.get('mr.fsTip', '') !== '1') {
@@ -4279,20 +4316,64 @@
       setTimeout(() => toast('想全屏无地址栏？Safari 分享 → 添加到主屏幕', 4200), 900);
     }
   }
+
+  /** 伪全屏下的横屏自动旋转：竖持手机 + 横板视频 → 把播放器整体转 90°。
+   *  横持时 iOS 已经给足宽度，不需要转；竖板视频也不需要转。
+   *
+   *  必须让路的情况：用户在设置面板里手动转过（play.view.rotate !== 0）——
+   *  手动优先，否则自动转的 90° 会叠在手动 90° 上，画面直接倒过来。 */
+  function updateIosFsRotate() {
+    if (!player.classList.contains('ios-fs')) return;
+    const rotated = player.classList.contains('ios-fs-rot');
+    // 手动旋转优先：用户自己转过就完全交给 applyView，自动层不介入
+    if (play.view.rotate) {
+      if (rotated) {
+        player.classList.remove('ios-fs-rot');
+        applyView();
+      }
+      return;
+    }
+    const vw = window.innerWidth || 0;
+    const vh = window.innerHeight || 0;
+    if (!vw || !vh) return;
+    const portrait = vh > vw;                    // 设备竖持
+    // 只看真实视频比例。没有元数据时按「横板」处理——短剧绝大多数是横板，
+    // 元数据一到（loadedmetadata）会再判一次，误转也能自己纠正。
+    const v = $('video');
+    const wide = (v && v.videoWidth && v.videoHeight)
+      ? (v.videoWidth / v.videoHeight > 1.15)
+      : true;
+    const want = portrait && wide;
+    if (want === rotated) return;
+    player.classList.toggle('ios-fs-rot', want);
+    // 转完容器尺寸变了，重新按新尺寸摆放视频
+    applyView();
+    requestAnimationFrame(() => { if (player.classList.contains('ios-fs')) applyView(); });
+  }
   /** 退出 iOS 伪全屏。 */
   function exitIosFs() {
     player.classList.remove('ios-fs');
+    player.classList.remove('ios-fs-rot');
     document.body.classList.remove('ios-fs-lock');
     updateFsBtn();
-    if (!player.hidden) applyView();
+    applyView();
   }
 
-  $('fsBtn').addEventListener('click', () => {
+  $('fsBtn').addEventListener('click', (ev) => {
+    // 阻止冒泡：播放器容器上有「点画面暂停」的处理，全屏按钮不该触发它
+    ev.stopPropagation();
     const v = $('video');
     if (isIOSDevice()) {
       // iOS 一律走伪全屏，不再调 webkitEnterFullscreen（见上方说明）
-      if (player.classList.contains('ios-fs')) exitIosFs();
-      else enterIosFs();
+      if (player.classList.contains('ios-fs')) {
+        exitIosFs();
+        toast('已退出全屏', 1200);
+      } else {
+        enterIosFs();
+        // standalone 下伪全屏本来就是满屏，用户会觉得「没变化」，
+        // 给一句反馈确认按钮生效了（浏览器内地址栏不会消失，不提示这句）。
+        if (isStandalone()) toast('已全屏', 1200);
+      }
       return;
     }
     // 标准 Fullscreen API（Chrome / Edge / Android / iPadOS 桌面模式）
