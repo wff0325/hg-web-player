@@ -2449,6 +2449,9 @@
       loadSource(ep.vid, play.quality, resume, true);
       loadDanmaku(ep.vid);    // 弹幕与片源并行拉，互不阻塞
     }
+    // iOS 原生全屏下换集：改 src + load() 会把 <video> 踢出系统全屏，
+    // 这里尝试重进（成功则全屏连播不断，失败则正常退出，见 nativeFsResume）
+    nativeFsResume();
 
     // 看一集就往后预热 5 集 + 弹幕预取 + 标记活跃：当前集一开始加载就排队，
     // 不再依赖 playing 事件（禁自动播放 / 用户暂停时 playing 不来，预热就永远不发）。
@@ -2544,11 +2547,6 @@
       playWithFallback(video, video.muted);
     };
     dynOn(video, 'loadedmetadata', () => { hideHint(); }, { once: true });
-    // 元数据到了才有 videoWidth/videoHeight，横竖板方向这一刻才判得准，
-    // 伪全屏里要重新决定是否自动旋转（详见 updateIosFsRotate）
-    dynOn(video, 'loadedmetadata', () => {
-      if (player.classList.contains('ios-fs')) updateIosFsRotate();
-    }, { once: true });
     dynOn(video, 'loadedmetadata', onMeta, { once: true });
     dynOn(video, 'playing', () => {
       hideHint();
@@ -2604,7 +2602,6 @@
     // 回到详情页后整页滚不动。
     if (player.classList.contains('ios-fs')) {
       player.classList.remove('ios-fs');
-      player.classList.remove('ios-fs-rot');   // 自动旋转也要一起摘
       document.body.classList.remove('ios-fs-lock');
     }
     saveProgress();
@@ -3463,11 +3460,10 @@
       video.style.transform = '';
       return;
     }
-    // 用 offsetWidth/offsetHeight（布局尺寸），不能用 getBoundingClientRect：
-    // iOS 伪全屏的 .ios-fs-rot 会把整个播放器 transform: rotate(90deg)，
-    // 此时 getBoundingClientRect 返回的是「变换后」的包围盒，宽高已对调，
-    // 拿它算 swap 会把尺寸算反，画面直接被拉扁/裁掉——这就是旋转在
-    // iOS 伪全屏下表现异常的原因。
+    // 用 offsetWidth/offsetHeight（布局尺寸），不用 getBoundingClientRect：
+    // 后者返回的是「变换后」的包围盒，一旦 .player 上有 transform（伪全屏、
+    // 或将来再加的任何变换），宽高会被对调，拿它算 90/270 的 swap 就反了，
+    // 画面被拉扁或裁掉。offsetWidth/offsetHeight 不受 transform 影响。
     const bw = player.offsetWidth;
     const bh = player.offsetHeight;
     // 播放器还没显示（尺寸为 0）时不量，等 playEpisode 里再算一次
@@ -3482,8 +3478,6 @@
     Object.assign(play.view, patch);
     store.set('mr.view', play.view);
     applyView();
-    // 手动改了旋转/画面，自动旋转要立刻重新让路或接手
-    if (player.classList.contains('ios-fs')) updateIosFsRotate();
     renderToolsMenu();
   }
 
@@ -3568,8 +3562,36 @@
     opRng.addEventListener('change', () => setDmOpacity(Number(opRng.value) / 100));
     opRow.appendChild(opRng); opRow.appendChild(opVal);
     menu.appendChild(opRow);
+    // iOS 上两种全屏各有取舍，给用户自己选；非 iOS 设备不显示这一组。
+    if (isIOSDevice()) {
+      group('iOS 全屏方式', [
+        { value: 'auto', label: '自动' },
+        { value: 'web', label: '网页' },
+        { value: 'native', label: '原生' },
+      ], store.get('mr.fsMode', 'auto'), (v) => setFsMode(v));
+      const tips = {
+        auto: isStandalone()
+          ? '当前在主屏幕模式：自动用网页全屏，是真全屏且弹幕正常。'
+          : '当前在浏览器内：自动用原生全屏，真全屏但没有弹幕。'
+            + '想要「真全屏 + 弹幕」，请 Safari 分享 → 添加到主屏幕后再打开。',
+        web: '网页全屏：DOM 完整，弹幕和下一集提示都在。'
+          + (isStandalone() ? '主屏幕模式下这就是真全屏。'
+            : '浏览器内会留着地址栏和工具栏。'),
+        native: '原生全屏：iOS 系统接管，真全屏、自动转横屏，但没有弹幕。',
+      };
+      menu.appendChild(el('div', 'hint', tips[store.get('mr.fsMode', 'auto')] || tips.auto));
+    }
     menu.appendChild(el('div', 'hint', '底栏图标：弹幕 / 上一集 / 下一集 / 选集 / 全屏 / 工具。'
       + '锁定后控件隐藏、点画面不再暂停；右侧中部可解锁。'));
+  }
+
+  /** 切换 iOS 全屏方式。若当前正处在网页伪全屏里，先退出再让新设置生效，
+   *  否则用户会以为「切了没反应」。 */
+  function setFsMode(v) {
+    store.set('mr.fsMode', v);
+    if (player.classList.contains('ios-fs') && v !== 'web') exitIosFs();
+    renderToolsMenu();
+    toast(v === 'auto' ? '已交给系统自动选择' : (v === 'web' ? '网页全屏' : '原生全屏'), 1400);
   }
 
   /** 跨季连播：本季最后一集放完，自动接下一季第 1 集。 */
@@ -4277,10 +4299,7 @@
   const isStandalone = () => (window.navigator.standalone === true)
     || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
 
-  /** resize / orientationchange 只绑一次，别每次进全屏都堆监听 */
-  let iosFsRotBound = false;
-
-  /** 进入 iOS 伪全屏。 */
+  /** 进入 iOS 伪全屏（可选方案，见 fsMode 说明）。 */
   function enterIosFs() {
     player.classList.add('ios-fs');
     document.body.classList.add('ios-fs-lock');
@@ -4292,87 +4311,114 @@
     }
     updateFsBtn();
     // 伪全屏改了容器尺寸，旋转画面必须按新尺寸重算。
-    // 这里不判 player.hidden：全屏按钮只有在播放器显示时才可点，
-    // 加了守卫反而会在某些时序下跳过重算，表现为「点了没反应」。
     applyView();
-    // 兜底：iOS 上 fixed 定位的元素偶尔要在下一帧再确认一次尺寸，
-    // 否则首次点全屏画面不铺满，看起来就像没生效。
+    // 兜底：iOS 上 fixed 定位的元素偶尔要在下一帧再确认一次尺寸。
     requestAnimationFrame(() => { if (player.classList.contains('ios-fs')) applyView(); });
-    // 横板视频 + 竖持手机 → 自动转 90°，否则只能看到中间一条
-    updateIosFsRotate();
-    // 转屏 / 转动手机后要重新判定一次
-    if (!iosFsRotBound) {
-      iosFsRotBound = true;
-      window.addEventListener('resize', updateIosFsRotate);
-      window.addEventListener('orientationchange', () => {
-        // orientationchange 触发时尺寸还没更新，推迟到下一帧再量
-        setTimeout(updateIosFsRotate, 180);
-      });
-    }
     // Safari 浏览器内首次全屏时提示一次「添加到主屏幕可以真全屏」。
-    // 只提示一次（记在 localStorage），别每次都弹——用户知道就行。
     if (!isStandalone() && store.get('mr.fsTip', '') !== '1') {
       store.set('mr.fsTip', '1');
       setTimeout(() => toast('想全屏无地址栏？Safari 分享 → 添加到主屏幕', 4200), 900);
     }
   }
 
-  /** 伪全屏下的横屏自动旋转：竖持手机 + 横板视频 → 把播放器整体转 90°。
-   *  横持时 iOS 已经给足宽度，不需要转；竖板视频也不需要转。
-   *
-   *  必须让路的情况：用户在设置面板里手动转过（play.view.rotate !== 0）——
-   *  手动优先，否则自动转的 90° 会叠在手动 90° 上，画面直接倒过来。 */
-  function updateIosFsRotate() {
-    if (!player.classList.contains('ios-fs')) return;
-    const rotated = player.classList.contains('ios-fs-rot');
-    // 手动旋转优先：用户自己转过就完全交给 applyView，自动层不介入
-    if (play.view.rotate) {
-      if (rotated) {
-        player.classList.remove('ios-fs-rot');
-        applyView();
-      }
-      return;
-    }
-    const vw = window.innerWidth || 0;
-    const vh = window.innerHeight || 0;
-    if (!vw || !vh) return;
-    const portrait = vh > vw;                    // 设备竖持
-    // 只看真实视频比例。没有元数据时按「横板」处理——短剧绝大多数是横板，
-    // 元数据一到（loadedmetadata）会再判一次，误转也能自己纠正。
-    const v = $('video');
-    const wide = (v && v.videoWidth && v.videoHeight)
-      ? (v.videoWidth / v.videoHeight > 1.15)
-      : true;
-    const want = portrait && wide;
-    if (want === rotated) return;
-    player.classList.toggle('ios-fs-rot', want);
-    // 转完容器尺寸变了，重新按新尺寸摆放视频
-    applyView();
-    requestAnimationFrame(() => { if (player.classList.contains('ios-fs')) applyView(); });
-  }
   /** 退出 iOS 伪全屏。 */
   function exitIosFs() {
     player.classList.remove('ios-fs');
-    player.classList.remove('ios-fs-rot');
     document.body.classList.remove('ios-fs-lock');
     updateFsBtn();
     applyView();
   }
+
+  /** 调 iOS 原生视频全屏。
+   *  这是 iOS 唯一「真全屏」的途径：由系统接管，自动转横屏、自动隐藏状态栏、
+   *  没有地址栏和黑边。代价是 <video> 被单独拎进系统播放器，整个 DOM 被排除，
+   *  弹幕层和「下一集」提示都不在里面。
+   *  自动连播本身仍然生效（ended 事件照常触发 nextEpisode），但换集要改写
+   *  video.src + load()，这会让 iOS 自动退出全屏——见 nativeFsResume。 */
+  function enterNativeFs(v) {
+    if (v && typeof v.webkitEnterFullscreen === 'function') {
+      try { v.webkitEnterFullscreen(); return true; } catch (e) { /* 落到返回值 false */ }
+    }
+    return false;
+  }
+
+  /** 原生全屏下换集后要不要自动重进全屏。
+   *
+   *  原生全屏里自动连播有两个阶段：
+   *   1) ended 事件 → nextEpisode(true) 照常触发，这一环没问题；
+   *   2) 但新集要 el.src = ... + el.load()，iOS 会把 <video> 踢出系统全屏。
+   *  所以「能不能连播」取决于换源后能不能重新进全屏。trySeamless 命中的集
+   *  不碰 src，能一路留在全屏里；没命中的就会掉出来。
+   *
+   *  iOS 只允许在用户手势里调 webkitEnterFullscreen，脚本自动调用会被拒绝，
+   *  这是平台限制、绕不过去。所以这里不强求，只在「刚才是原生全屏」时记一个
+   *  标记，换集完成后尝试重进一次；成功就继续全屏连播，失败就正常退出——
+   *  用户至少看到画面在播，不会卡住。
+   */
+  let nativeFsWant = false;    // 用户是主动进的原生全屏（而不是系统自己退出）
+
+  /** 换集后调用：如果之前在原生全屏，尝试回到全屏。 */
+  function nativeFsResume() {
+    if (!nativeFsWant) return;
+    const v = $('video');
+    if (!v || v.webkitDisplayingFullscreen) return;
+    if (!detail || !detail.episodes.length) return;
+    // 等新源拿到元数据再试，太早调用 iOS 会拒绝
+    const tryOnce = () => {
+      if (!nativeFsWant) return;
+      if (v.webkitDisplayingFullscreen) return;
+      if (!enterNativeFs(v)) {
+        nativeFsWant = false;   // 平台不让，别一直重试
+        toast('已退出全屏（iOS 不允许脚本重进，点全屏按钮可继续）', 2600);
+      }
+    };
+    if (v.readyState >= 1) setTimeout(tryOnce, 60);
+    else dynOn(v, 'loadedmetadata', () => setTimeout(tryOnce, 60), { once: true });
+  }
+
+  /** iOS 全屏方式，默认 'auto'，按运行环境自动挑最合适的：
+   *
+   *  - 主屏幕 standalone：没有地址栏、没有工具栏，网页全屏就已经是「真全屏」，
+   *    同时 DOM 完整 → 弹幕和自动连播提示都在。这是最优解，优先用它。
+   *  - Safari 浏览器内：网页全屏会留着地址栏和底部工具栏（iOS 不允许脚本隐藏），
+   *    看起来就像「上下都有问题」。这里用原生全屏才是真的铺满整屏，
+   *    代价是 <video> 被系统接管、弹幕看不见（自动连播本身仍在跑）。
+   *
+   *  也可以手动固定：'native' 一律原生，'web' 一律网页。 */
+  const fsMode = () => {
+    const fixed = store.get('mr.fsMode', 'auto');
+    if (fixed === 'native' || fixed === 'web') return fixed;
+    return isStandalone() ? 'web' : 'native';
+  };
 
   $('fsBtn').addEventListener('click', (ev) => {
     // 阻止冒泡：播放器容器上有「点画面暂停」的处理，全屏按钮不该触发它
     ev.stopPropagation();
     const v = $('video');
     if (isIOSDevice()) {
-      // iOS 一律走伪全屏，不再调 webkitEnterFullscreen（见上方说明）
-      if (player.classList.contains('ios-fs')) {
-        exitIosFs();
-        toast('已退出全屏', 1200);
-      } else {
+      if (fsMode() === 'web') {
+        // 网页伪全屏：DOM 完整，弹幕/连播提示都在，但不是系统级真全屏
+        if (player.classList.contains('ios-fs')) {
+          exitIosFs();
+          toast('已退出全屏', 1200);
+        } else {
+          enterIosFs();
+          if (isStandalone()) toast('已全屏', 1200);
+        }
+        return;
+      }
+      // 原生全屏（默认）：真全屏、自动转横屏
+      if (v && v.webkitDisplayingFullscreen) {
+        nativeFsWant = false;    // 用户主动退出，换集后别再自动重进
+        try { v.webkitExitFullscreen(); } catch (e) { /* 忽略 */ }
+        return;
+      }
+      if (enterNativeFs(v)) { nativeFsWant = true; return; }
+      {
+        // 极少数情况下 webkitEnterFullscreen 不可用（如还没拿到元数据），
+        // 退回网页全屏，至少不是点了没反应。
+        toast('视频还没准备好，先用网页全屏', 1800);
         enterIosFs();
-        // standalone 下伪全屏本来就是满屏，用户会觉得「没变化」，
-        // 给一句反馈确认按钮生效了（浏览器内地址栏不会消失，不提示这句）。
-        if (isStandalone()) toast('已全屏', 1200);
       }
       return;
     }

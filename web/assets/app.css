@@ -967,7 +967,6 @@ html[data-theme="light"] .mh-glow {
   height: 100dvh;                   /* iOS 15+ 支持；不支持时上面兜底 */
   z-index: 9999;                    /* 压过 toast / 对话框，全屏时不该被遮挡 */
   background: #000;
-  /* safe-area 在伪全屏里不要留白，否则四周会有黑边 */
   padding: 0; margin: 0;
 }
 /* standalone（添加到主屏幕）模式下没有地址栏，100dvh 就是真实可视高度 */
@@ -978,20 +977,19 @@ body.ios-fs-lock {
   width: 100%;
   height: 100%;
 }
-/* iOS 伪全屏的横屏自动旋转。
-   原生 webkitEnterFullscreen() 由 iOS 自己把视频转成横屏；纯 CSS 伪全屏不会，
-   竖着拿手机看横板短剧就只看到中间一小条，两边全是黑边——这就是
-   「全屏了但没自动旋转」的原因。
-   这里把整个 .player 绕屏幕中心转 90°，宽高对调成「屏幕高 × 屏幕宽」，
-   转完正好铺满竖屏可视区，观感等同横屏全屏，DOM 依然完整（弹幕 / 连播都在）。
-   底部控制栏在 .player 内部，跟着一起转，手指位置也自然。
-   只在「设备竖持 + 视频是横板」时加 .ios-fs-rot，横持时不需要。 */
-.player.ios-fs.ios-fs-rot {
-  width: 100vh; height: 100vw;      /* 老 iOS 兜底 */
-  width: 100dvh; height: 100dvw;
-  top: 50%; left: 50%; right: auto; bottom: auto;
-  transform: translate(-50%, -50%) rotate(90deg);
-  transform-origin: center center;
+/* 伪全屏的安全区：早期这里用 padding:0 把安全区清掉，结果刘海和底部横条
+   直接压住顶栏/控制栏——这就是「上下都有问题」的来源。
+   画面本身铺满到屏幕边缘（黑色留白看不出来），但控制层必须让开安全区，
+   所以安全区只加在顶栏和底栏上，不加在 .player 容器上。 */
+.player.ios-fs .player-top {
+  padding-top: env(safe-area-inset-top);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+.player.ios-fs .player-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
 }
 /* 绝对定位 + margin:auto 居中：旋转时由 JS 直接改宽高，转完仍然居中 */
 .player video {
