@@ -2554,6 +2554,12 @@
         if (p && p.catch) p.catch(() => {});
       } catch (e) { /* 忽略：下面仍继续关播放器 */ }
     }
+    // iOS 伪全屏：关播放器时一并摘掉，否则 body 的 overflow:fixed 会残留，
+    // 回到详情页后整页滚不动。
+    if (player.classList.contains('ios-fs')) {
+      player.classList.remove('ios-fs');
+      document.body.classList.remove('ios-fs-lock');
+    }
     saveProgress();
     hideNextSeason();
     endHold();                 // 关播放器时清掉长按快进状态
@@ -4174,15 +4180,16 @@
   window.addEventListener('resize', () => { if (!player.hidden) applyView(); });
   function updateFsBtn() {
     const v = $('video');
-    // 标准全屏 / iOS 原生 video 全屏
-    const on = !!(document.fullscreenElement || (v && v.webkitDisplayingFullscreen));
+    // 标准全屏 / iOS 原生 video 全屏 / iOS 伪全屏
+    const on = !!(document.fullscreenElement || (v && v.webkitDisplayingFullscreen)
+      || player.classList.contains('ios-fs'));
     $('fsBtn').classList.toggle('is-fs', on);
     $('fsBtn').title = on ? '退出全屏' : '全屏';
   }
   const onFsChange = () => {
     updateFsBtn();
     if (!player.hidden) applyView();
-    else if (!document.fullscreenElement) {
+    else if (!document.fullscreenElement && !player.classList.contains('ios-fs')) {
       // 全屏已退出但播放器已关：内联旋转样式可能残留，一并清掉，
       // 否则退回上一页再进来画面还卡在横屏
       video.style.width = '';
@@ -4197,22 +4204,54 @@
     fsVideo.addEventListener('webkitbeginfullscreen', onFsChange);
     fsVideo.addEventListener('webkitendfullscreen', onFsChange);
   }
-  // iPhone / iPad Safari：标准 Fullscreen API 不可用，走 video 的原生全屏。
-  // 注意：必须用户点击的同步调用栈里调用，不能先 await。
+  // iPhone / iPad Safari：标准 Fullscreen API 不可用。
+  //
+  // 2026-12-15 重要变更：原来这里走 video 的 webkitEnterFullscreen()（原生视频全屏），
+  // 它会把 <video> 单独拎进 iOS 系统播放器，整个 DOM 被排除在外——弹幕层 #dmLayer、
+  // 下一集提示 #nextSeasonBox、自定义控制栏全部消失，用户看到的就是
+  // 「全屏后没有弹幕、也无法自动连播」。
+  //
+  // 现在改成 CSS 伪全屏：.player 本来就是 position:fixed;inset:0，再加 ios-fs 类
+  // 提层级、用 100dvh 处理 iOS 地址栏，DOM 完整保留，弹幕和连播都正常。
+  // 代价是浏览器地址栏无法完全隐藏（iOS 不允许），但这远好过丢掉两个核心功能。
   const isIOSDevice = () => /iPad|iPhone|iPod/.test(navigator.userAgent)
     || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
+  /** 是否运行在 iOS「添加到主屏幕」的 standalone 模式里。
+   *  这个模式下浏览器没有地址栏，伪全屏就是真全屏。 */
+  const isStandalone = () => (window.navigator.standalone === true)
+    || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+
+  /** 进入 iOS 伪全屏。 */
+  function enterIosFs() {
+    player.classList.add('ios-fs');
+    document.body.classList.add('ios-fs-lock');
+    // standalone 模式下没有地址栏可收，也不需要滚动触发；
+    // 浏览器内则滚一下尽量把地址栏顶上去。
+    if (!isStandalone()) window.scrollTo(0, 1);
+    updateFsBtn();
+    if (!player.hidden) applyView();
+    // Safari 浏览器内首次全屏时提示一次「添加到主屏幕可以真全屏」。
+    // 只提示一次（记在 localStorage），别每次都弹——用户知道就行。
+    if (!isStandalone() && store.get('mr.fsTip', '') !== '1') {
+      store.set('mr.fsTip', '1');
+      setTimeout(() => toast('想全屏无地址栏？Safari 分享 → 添加到主屏幕', 4200), 900);
+    }
+  }
+  /** 退出 iOS 伪全屏。 */
+  function exitIosFs() {
+    player.classList.remove('ios-fs');
+    document.body.classList.remove('ios-fs-lock');
+    updateFsBtn();
+    if (!player.hidden) applyView();
+  }
+
   $('fsBtn').addEventListener('click', () => {
     const v = $('video');
-    if (isIOSDevice() && v && typeof v.webkitEnterFullscreen === 'function') {
-      try {
-        if (v.webkitDisplayingFullscreen) {
-          if (typeof v.webkitExitFullscreen === 'function') v.webkitExitFullscreen();
-        } else {
-          v.webkitEnterFullscreen();
-        }
-      } catch (e) {
-        toast('视频还没准备好，稍后再试全屏');
-      }
+    if (isIOSDevice()) {
+      // iOS 一律走伪全屏，不再调 webkitEnterFullscreen（见上方说明）
+      if (player.classList.contains('ios-fs')) exitIosFs();
+      else enterIosFs();
       return;
     }
     // 标准 Fullscreen API（Chrome / Edge / Android / iPadOS 桌面模式）

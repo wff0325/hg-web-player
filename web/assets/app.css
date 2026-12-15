@@ -953,6 +953,18 @@ html[data-theme="light"] .mh-glow {
 
 /* ---------- 播放器 ---------- */
 .player { position: fixed; inset: 0; z-index: 90; background: #000; }
+/* iOS 伪全屏：iPhone/iPad Safari 上不走 video 的 webkitEnterFullscreen()。
+   那个是「原生视频全屏」，会把 <video> 单独拎进系统播放器，整个 DOM 被排除在外，
+   于是弹幕层 #dmLayer、下一集提示 #nextSeasonBox、控制栏全部消失——
+   用户看到的就是「全屏后没有弹幕、也无法自动连播」（2026-12-15 修）。
+   这里改用 CSS 铺满 + 滚出可视区，DOM 完整保留。
+   html/body 的 overflow 由 JS 在进入/退出时切换，配合 100dvh 处理 iOS 地址栏。 */
+.player.ios-fs {
+  position: fixed; inset: 0; width: 100%; height: 100%;
+  height: 100dvh;           /* iOS 15+ 支持；不支持时上面 100% 兜底 */
+  z-index: 9999;            /* 压过 toast / 对话框，全屏时不该被遮挡 */
+}
+body.ios-fs-lock { overflow: hidden; position: fixed; width: 100%; height: 100%; }
 /* 绝对定位 + margin:auto 居中：旋转时由 JS 直接改宽高，转完仍然居中 */
 .player video {
   position: absolute; inset: 0; margin: auto;

@@ -5,6 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
 <meta name="theme-color" content="#0b0b0f">
 <title>柏珩无敌了</title>
+<!-- iOS「添加到主屏幕」：standalone 模式打开时没有地址栏和工具栏，是完整沉浸式，
+     同时 DOM 完整保留——弹幕层和下一集提示都在，能自动连播。
+     iPhone Safari 不支持 Element.requestFullscreen()，原生 video 全屏又会把 DOM
+     排除在外（丢弹幕、丢连播），所以主屏模式是 iOS 上同时满足「真全屏 + 弹幕 + 连播」
+     的唯一方案。进 standalone 后，播放器的 .ios-fs 伪全屏会自然变成真全屏。 -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="柏珩无敌了">
 <script>
 /* 首屏前先定主题，避免闪一下深色 */
 (function () {
