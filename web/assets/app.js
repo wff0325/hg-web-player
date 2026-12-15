@@ -2141,6 +2141,16 @@
     crossSeason: false                        // 跨季连播（持久化，默认关）
   };
 
+  /** 用户是否主动进了 iOS 原生全屏（而不是系统自己退出）。
+   *  声明放在这里而不是 nativeFsResume 旁边：closePlayer 比它更早执行，
+   *  放后面虽然靠函数调用时机侥幸不炸，但会形成 TDZ 引用隐患（同 notifyBannerShown）。 */
+  let nativeFsWant = false;
+
+  /** 换集/换源期间主动退出全屏的窗口期。此刻的 webkitendfullscreen
+   *  不是用户操作，不该清掉 nativeFsWant（我们要在换源后重进）。
+   *  同样提前声明：bindNativeFsEvents 在模块顶层就会读到它。 */
+  let nativeFsSwitching = false;
+
   function toast(msg, ms = 1800) {
     const t = $('toast');
     t.textContent = msg; t.hidden = false;
@@ -2290,6 +2300,16 @@
   function trySeamless(index) {
     const ep = detail.episodes[index - 1];
     if (!ep || !ep.vid) return false;
+    // iOS 原生全屏时绝不能做元素身份互换。
+    //
+    // 原生全屏（webkitEnterFullscreen）是绑在**具体那个 <video> 元素**上的，
+    // 不是绑在页面上。下面的无缝换集要把 video / videoBack 两个元素互换身份，
+    // 而全屏状态留在旧元素上——旧元素随即被设成 videoBack、src 被移除，
+    // 于是 iOS 的全屏层里只剩一张卡在最后一帧的死图，盖在页面最顶层不退出，
+    // 真正在播的新集反而在它下面、不在全屏里。
+    // 用户看到的就是「看完的视频盖在上面不退出，自动连播不是全屏」。
+    // 所以全屏中直接走普通换源路径，由 nativeFsResume 在换源后重进全屏。
+    if (video && video.webkitDisplayingFullscreen) return false;
     const hit = nextPreloaded;
     if (!hit || hit.vid !== String(ep.vid) || hit.quality !== play.quality
         || hit.el !== videoBack || videoBack.readyState < 2 || videoBack.error) return false;
@@ -2314,6 +2334,9 @@
     video = incoming;
     videoBack = old;
     nextPreloaded = null;
+    // 元素身份换了，新元素上还没有 iOS 全屏进出监听（见 bindNativeFsEvents）
+    bindNativeFsEvents(video);
+    bindNativeFsEvents(videoBack);
 
     // 先静音再暂停：iOS / 微信内置上 pause() 偶有一帧延迟，先掐掉声音
     // 才能保证「旧集不会和新集同时出声」。旧元素随后整段释放，不需要恢复声音。
@@ -2531,6 +2554,15 @@
       return;
     }
 
+    // iOS 原生全屏里换源：改 src + load() 会让 iOS 把 <video> 踢出系统全屏，
+    // 而且踢得不干净时全屏层会留着上一集的最后一帧盖在顶层（用户看到「看完的
+    // 视频盖在上面不退出」）。这里先主动退出，状态就干净了，换源完成后再由
+    // nativeFsResume 重进全屏——主动退出 + 重进，比让 iOS 硬踢可靠。
+    if (video.webkitDisplayingFullscreen) {
+      withNativeFsSwitch(() => {
+        try { video.webkitExitFullscreen(); } catch (e) { /* 忽略 */ }
+      });
+    }
     // 正常加载不带 _t，浏览器可复用；只有重试时才加时间戳绕开失败响应
     video.src = netRetry > 0 ? url + '&_t=' + Date.now() : url;
     video.load();
@@ -2597,6 +2629,15 @@
         const p = document.exitFullscreen();
         if (p && p.catch) p.catch(() => {});
       } catch (e) { /* 忽略：下面仍继续关播放器 */ }
+    }
+    // iOS 原生全屏也要退：它绑在 <video> 元素上，不是 document.fullscreenElement，
+    // 不显式退出的话关闭播放器后系统全屏层还挂着，回到详情页就是一屏黑。
+    nativeFsWant = false;      // 关播放器后别再自动重进
+    if (video && video.webkitDisplayingFullscreen) {
+      try { video.webkitExitFullscreen(); } catch (e) { /* 忽略 */ }
+    }
+    if (videoBack && videoBack.webkitDisplayingFullscreen) {
+      try { videoBack.webkitExitFullscreen(); } catch (e) { /* 忽略 */ }
     }
     // iOS 伪全屏：关播放器时一并摘掉，否则 body 的 overflow:fixed 会残留，
     // 回到详情页后整页滚不动。
@@ -4275,12 +4316,36 @@
     }
   };
   document.addEventListener('fullscreenchange', onFsChange);
-  // iPhone/iPad Safari 的全屏事件是 webkit 私有事件
-  const fsVideo = $('video');
-  if (fsVideo) {
-    fsVideo.addEventListener('webkitbeginfullscreen', onFsChange);
-    fsVideo.addEventListener('webkitendfullscreen', onFsChange);
+
+  /** 绑定 iOS 原生全屏进出事件。
+   *
+   *  必须能对新元素重复调用：seamless 换集会把 video / videoBack 两个 <video>
+   *  的元素身份互换，原来只对初始那个元素绑一次，互换后新元素上没有监听，
+   *  全屏进出（包括 iOS 自己把元素踢出全屏）就收不到通知，
+   *  fsBtn 状态和 nativeFsWant 都会失真。这里用属性打标记，重复调用不会叠加监听。 */
+  function bindNativeFsEvents(el) {
+    if (!el || el.__fsBound) return;
+    el.__fsBound = true;
+    el.addEventListener('webkitbeginfullscreen', onFsChange);
+    el.addEventListener('webkitendfullscreen', onFsChange);
+    // 用户主动退出全屏（点系统左上角的「完成」）时要清掉 nativeFsWant，
+    // 否则下次换集还会自作主张重进全屏。但换集期间我们自己调
+    // webkitExitFullscreen 也会触发这个事件，那种情况不能清——
+    // 用 nativeFsSwitching 窗口区分。
+    el.addEventListener('webkitendfullscreen', () => {
+      if (nativeFsSwitching) return;
+      nativeFsWant = false;
+    });
   }
+
+  function withNativeFsSwitch(fn) {
+    nativeFsSwitching = true;
+    try { fn(); } finally {
+      setTimeout(() => { nativeFsSwitching = false; }, 1200);
+    }
+  }
+  bindNativeFsEvents($('video'));
+  bindNativeFsEvents($('videoBack'));
   // iPhone / iPad Safari：标准 Fullscreen API 不可用。
   //
   // 2026-12-15 重要变更：原来这里走 video 的 webkitEnterFullscreen()（原生视频全屏），
@@ -4355,25 +4420,40 @@
    *  标记，换集完成后尝试重进一次；成功就继续全屏连播，失败就正常退出——
    *  用户至少看到画面在播，不会卡住。
    */
-  let nativeFsWant = false;    // 用户是主动进的原生全屏（而不是系统自己退出）
 
-  /** 换集后调用：如果之前在原生全屏，尝试回到全屏。 */
+  /** 换集后调用：如果之前在原生全屏，尝试回到全屏。
+   *
+   *  iOS 只允许在用户手势里调 webkitEnterFullscreen，脚本自动调用可能被拒。
+   *  但实践中「元素此前已因用户手势进过全屏」时成功率明显更高，所以这里
+   *  做一次重试阶梯（立即 → 拿到元数据 → 开播后），而不是试一次就放弃。
+   *  全部失败才明确告知用户点一下全屏按钮，绝不静默失败。 */
   function nativeFsResume() {
     if (!nativeFsWant) return;
     const v = $('video');
-    if (!v || v.webkitDisplayingFullscreen) return;
+    if (!v) return;
+    if (v.webkitDisplayingFullscreen) return;
     if (!detail || !detail.episodes.length) return;
-    // 等新源拿到元数据再试，太早调用 iOS 会拒绝
+
     const tryOnce = () => {
-      if (!nativeFsWant) return;
-      if (v.webkitDisplayingFullscreen) return;
-      if (!enterNativeFs(v)) {
-        nativeFsWant = false;   // 平台不让，别一直重试
-        toast('已退出全屏（iOS 不允许脚本重进，点全屏按钮可继续）', 2600);
-      }
+      if (!nativeFsWant) return true;          // 用户已经放弃，停止重试
+      if (!v || v !== video) return true;      // 又换集了，交给新一轮
+      if (v.webkitDisplayingFullscreen) return true;
+      if (enterNativeFs(v)) return true;
+      return false;
     };
-    if (v.readyState >= 1) setTimeout(tryOnce, 60);
-    else dynOn(v, 'loadedmetadata', () => setTimeout(tryOnce, 60), { once: true });
+    // 阶梯：立刻试一次；元数据到了再试；真正开播后再试最后一次。
+    setTimeout(tryOnce, 30);
+    const onMeta = () => { if (!tryOnce()) setTimeout(tryOnce, 120); };
+    if (v.readyState >= 1) onMeta();
+    else dynOn(v, 'loadedmetadata', onMeta, { once: true });
+    const onPlaying = () => {
+      if (tryOnce()) return;
+      // 三处都失败：平台确实不让脚本重进全屏，明确告诉用户怎么办。
+      if (!nativeFsWant) return;
+      nativeFsWant = false;
+      toast('已退出全屏，点右下角全屏按钮可继续', 3000);
+    };
+    dynOn(v, 'playing', onPlaying, { once: true });
   }
 
   /** iOS 全屏方式，默认 'auto'，按运行环境自动挑最合适的：
