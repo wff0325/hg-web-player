@@ -1106,8 +1106,48 @@
     }
   }
 
+  /* 收藏/历史记录的剧名和封面补全。
+     旧版本在详情页还没加载完时允许点收藏，把空 title/cover 写进了记录，
+     「我的收藏」就出现整张空卡片（标题空、封面裂图、"共?集"）。
+     这里按 series_id 去查一次详情，补回真名和封面并回写，同一 id 只补一次。
+     查询失败也不影响列表显示（占位文案兜底），下次渲染再试。 */
+  const favBackfillDone = new Set();
+  const favBackfillBusy = new Set();
+  function backfillFavMeta(seriesId) {
+    const sid = String(seriesId || '');
+    if (!sid || favBackfillDone.has(sid) || favBackfillBusy.has(sid)) return;
+    favBackfillBusy.add(sid);
+    api('/detail', { series_id: sid }).then((d) => {
+      favBackfillBusy.delete(sid);
+      const m = (d && d.meta) || {};
+      const title = String(m.title || '').trim();
+      if (!title) return;                       // 还是查不到，下次渲染再试
+      favBackfillDone.add(sid);
+      let dirty = false;
+      // 收藏和观看历史都可能有这条脏记录，两处一起补
+      for (const [get, set] of [
+        [records.favs, records.setFavs],
+        [records.history, records.setHistory],
+      ]) {
+        const box = get();
+        const rec = box[sid];
+        if (!rec) continue;
+        if (!String(rec.title || '').trim()) { rec.title = title; dirty = true; }
+        if (!String(rec.cover || '').trim() && m.cover) { rec.cover = m.cover; dirty = true; }
+        if (!Number(rec.eps) && Number(m.episode_cnt)) { rec.eps = Number(m.episode_cnt); dirty = true; }
+        if (dirty) set(box);
+      }
+      if (dirty && home.view === 'mine') renderMine();
+    }).catch(() => { favBackfillBusy.delete(sid); });
+  }
+
   function miniRow(r, withProgress) {
     const node = el('div', 'mini-row');
+    // 空标题/空封面说明这条记录是脏数据（详情没加载完就点了收藏，旧版本会写空值）。
+    // 兜底显示占位文案而不是一片空白，同时丢给 backfillFavMeta 去后台补真名。
+    const title = String(r.title || '').trim();
+    const hasCover = !!(r.cover && String(r.cover).trim());
+    if (!title) backfillFavMeta(r.id);
     const sub = withProgress
       ? `看到第 ${r.index} 集${r.eps ? ' · 共 ' + r.eps + ' 集' : ''}`
       : `共 ${r.eps || '?'} 集`;
@@ -1119,9 +1159,10 @@
       ? Math.max(2, Math.min(100, Math.round((Number(r.index) || 0) / Number(r.eps) * 100)))
       : 0;
     node.innerHTML = `
-      <img loading="lazy" src="${esc(r.cover)}" alt="">
+      ${hasCover ? `<img loading="lazy" src="${esc(r.cover)}" alt="">`
+        : '<div class="cover-ph">🎬</div>'}
       <div class="info">
-        <div class="t">${esc(r.title)}</div>
+        <div class="t">${esc(title || '（剧名待补全）')}</div>
         <div class="s">${sub}</div>
         ${pct ? `<div class="mini-progress"><i style="width:${pct}%"></i></div>` : ''}
       </div>
@@ -4344,14 +4385,24 @@
   });
   $('favBtn').addEventListener('click', () => {
     const fav = records.favs();
-    if (fav[detail.seriesId]) delete fav[detail.seriesId];
-    else fav[detail.seriesId] = {
-      id: detail.seriesId,
-      title: detail.meta ? detail.meta.title : '',
-      cover: detail.meta ? detail.meta.cover : '',
-      eps: detail.episodes.length,
-      ts: Date.now()
-    };
+    if (fav[detail.seriesId]) { delete fav[detail.seriesId]; }
+    else {
+      // 详情还没加载完时 detail.meta 是 null，此刻点收藏会把空标题/空封面写进记录，
+      // 「我的收藏」就出现整张空卡片（标题空、封面裂图、"共?集"）。
+      // 没拿到标题就先拦住，别写脏数据（2026-12-15 修）。
+      const title = detail.meta ? String(detail.meta.title || '').trim() : '';
+      if (!title) {
+        toast('剧集信息还在加载，稍等一下再收藏');
+        return;
+      }
+      fav[detail.seriesId] = {
+        id: detail.seriesId,
+        title,
+        cover: detail.meta.cover || '',
+        eps: detail.episodes.length,
+        ts: Date.now()
+      };
+    }
     records.setFavs(fav);
     syncFavBtn();
     // 「我的」页正在显示时立刻重渲染，否则收藏/取消收藏后列表要刷新页面才变
