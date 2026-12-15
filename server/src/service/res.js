@@ -11,6 +11,8 @@
 const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
 
 const Json = require('../util/json');
 const Http = require('../util/http');
@@ -95,8 +97,74 @@ function isStaticPath(pathname) {
   return /\.(html|js|mjs|css|svg|png|jpg|jpeg|gif|ico|webp|woff2?|ttf|map|apk)$/i.test(pathname);
 }
 
+/** 可压缩的文本类型。图片/字体/视频本来已压缩，再压没收益还费 CPU。 */
+const COMPRESSIBLE = new Set([
+  '.html', '.js', '.mjs', '.css', '.json', '.svg', '.txt', '.map',
+]);
+
+/** gzip 结果缓存：key 是「文件路径 + 修改时间 + 大小」，文件一变自动失效。
+ *  静态资源是不变的大块文本，每次请求重压 208KB 的 app.js 纯属浪费 CPU。 */
+const gzCache = new Map();   // key -> Buffer
+const GZ_CACHE_MAX = 64;
+const ETAG_CACHE = new Map(); // key -> etag（同一份 stat 算一次就够）
+
+function fileSig(file, st) {
+  return file + '|' + st.mtimeMs + '|' + st.size;
+}
+
+/** 读文件并附加 ETag / gzip / 缓存策略后发送。静态资源统一走这里。 */
+async function sendStaticFile(req, res, file, ext, data, rawUrl) {
+  const st = await fsp.stat(file);
+  const sig = fileSig(file, st);
+
+  let etag = ETAG_CACHE.get(sig);
+  if (etag === undefined) {
+    etag = '"' + crypto.createHash('sha1').update(data).digest('base64').slice(0, 16) + '"';
+    if (ETAG_CACHE.size > 256) ETAG_CACHE.clear();
+    ETAG_CACHE.set(sig, etag);
+  }
+
+  // app.js / app.css 的 URL 带内容哈希（?v=<hash>），内容一改 URL 就变，
+  // 可以放心长缓存；其余文件（含 index.html）必须每次回源校验。
+  const hashed = /[?&]v=[a-z0-9]{8,}/i.test(rawUrl || '');
+  const cacheControl = hashed ? 'public, max-age=31536000, immutable' : 'no-cache';
+
+  const h = headers(MIME[ext] || 'application/octet-stream', cacheControl);
+  h.ETag = etag;
+
+  // 条件请求命中：直接 304，零字节传输。这是重复访问最快的一条路径。
+  const inm = req.headers ? req.headers['if-none-match'] : null;
+  if (inm !== null && inm !== undefined) {
+    const tags = String(inm).split(',');
+    for (const t of tags) {
+      if (t.trim() === etag) {
+        res.writeHead(304, h);
+        res.end();
+        return;
+      }
+    }
+  }
+
+  let body = data;
+  if (COMPRESSIBLE.has(ext)) {
+    const ae = String((req.headers && req.headers['accept-encoding']) || '');
+    if (/\bgzip\b/.test(ae)) {
+      let gz = gzCache.get(sig);
+      if (gz === undefined) {
+        gz = zlib.gzipSync(data, { level: 6 });
+        if (gzCache.size > GZ_CACHE_MAX) gzCache.clear();
+        gzCache.set(sig, gz);
+      }
+      body = gz;
+      h['Content-Encoding'] = 'gzip';
+      h.Vary = 'Accept-Encoding';
+    }
+  }
+  send(req, res, 200, body, h);
+}
+
 /** 静态文件服务（含 SPA 回退与目录穿越防护）。 */
-async function serveStatic(req, res, pathname, webDir, version, displayVer) {
+async function serveStatic(req, res, pathname, webDir, version, displayVer, rawUrl) {
   if (pathname === '/favicon.ico' || pathname === '/favicon.svg') {
     send(req, res, 200, Buffer.from(FAVICON_SVG, 'utf8'),
       headers('image/svg+xml; charset=utf-8', 'max-age=604800'));
@@ -129,14 +197,15 @@ async function serveStatic(req, res, pathname, webDir, version, displayVer) {
     let data = await fsp.readFile(file);
     const ext = extOf(path.basename(file));
     if (ext === '.html') data = injectVersion(data);
-    send(req, res, 200, data, headers(MIME[ext] || 'application/octet-stream', null));
+    await sendStaticFile(req, res, file, ext, data, rawUrl || rel);
   } catch (e) {
     // SPA 回退：无扩展名的路径一律回落到 index.html
     if (extOf(path.basename(file)) === '') {
       try {
-        let data = await fsp.readFile(path.join(root, 'index.html'));
+        const idx = path.join(root, 'index.html');
+        let data = await fsp.readFile(idx);
         data = injectVersion(data);
-        send(req, res, 200, data, headers(MIME['.html'], null));
+        await sendStaticFile(req, res, idx, '.html', data, rawUrl || rel);
         return;
       } catch (e2) {
         // 落到 404

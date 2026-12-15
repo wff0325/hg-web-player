@@ -326,7 +326,9 @@ class Server {
 
       // 静态资源优先：前端页面与 JS/CSS 不参与 API 鉴权
       if (method === 'GET' && Res.isStaticPath(pathname)) {
-        await Res.serveStatic(req, res, pathname, this.webDir, webVersion(this.webDir), displayVersion(this.webDir));
+        // rawUrl 带 query：静态资源要按「URL 里有没有内容哈希」决定缓存策略
+        await Res.serveStatic(req, res, pathname, this.webDir,
+          webVersion(this.webDir), displayVersion(this.webDir), rawUrl);
         return;
       }
 

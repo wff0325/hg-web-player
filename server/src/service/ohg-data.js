@@ -284,15 +284,43 @@ async function searchCues() {
   return (rows || []).map((s) => String(s)).filter((s) => s !== '');
 }
 
+/**
+ * 书城推荐。
+ *
+ * 性能要点（2026-12-15 实测，Windows 本机）：
+ *  - 上游 discover 单次就要 4.0~4.4s，是本项目最慢的一个接口；
+ *  - 首页只要 10 张卡片，但 limit=12 会触发第 2 页翻页（单次 4s → 累计 6.3s）；
+ *  - 再叠加 getSeriesBatch 补详情（1.5s），整条轨道 8.4s，拖住整页「安静」时间。
+ *
+ * 首屏策略（cap<=12，即首页书城推荐轨道）：
+ *  - 只翻 1 页：第 2 页要多花 2s+，收益只是多 3 张卡片；
+ *  - **跳过 getSeriesBatch 补详情**：实测上游 discover 原始数据已带
+ *    id/title/cover_url/description/episode_count，卡片四要素齐全，能直接渲染。
+ *    补详情只多给 tags 和 heat，而首页这条轨道用的是 hideRank（不显示热度角标），
+ *    为两个不显示的字段等 1.5s 不划算。
+ * 分类页等大 limit 请求（cap>12）仍走完整补详情，字段一个不少。
+ */
 async function discover(limit) {
   const cap = limit > 0 ? limit : 30;
-  const out = [];
   const raw = [];
-  for await (const s of Ohg.discoverAll({}, { maxPages: 10 })) {
+  const firstScreen = cap <= 12;
+  for await (const s of Ohg.discoverAll({}, { maxPages: firstScreen ? 1 : 10 })) {
     raw.push(s);
     if (raw.length >= cap) break;
   }
-  const items = sortByHeat(await enrichByBatch(raw));
+  let items;
+  if (firstScreen) {
+    // 首屏：直接用原始数据成形，不等补详情
+    items = sortByHeat(raw.map((s) => toSeries(s)).filter(Boolean));
+  } else {
+    try {
+      items = sortByHeat(await enrichByBatch(raw));
+    } catch (e) {
+      // 补详情失败：退回原始数据，卡片照常显示，只是没有热度角标
+      Log.warn('书城推荐补详情失败（已降级为原始数据）：' + (e && e.message ? e.message : e));
+      items = raw.map((s) => toSeries(s)).filter(Boolean);
+    }
+  }
   return { count: items.length, items, has_more: items.length >= cap, next_offset: items.length };
 }
 
@@ -350,9 +378,22 @@ async function upcoming() {
     // series_id/title/heat/note/publish_at 五个字段，跳过增强能快一倍。
     const first = await Ohg.newReleases({});
     const today = String(first.date || '');
-    // dates 是 YYYYMMDD，字符串比较即日期比较；只取今天及以后
-    const all = (Array.isArray(first.dates) ? first.dates : []).map(String).filter(Boolean);
-    const days = all.filter((d) => !today || d >= today).slice(0, 15);
+    // dates 数组只给「前后各 7 天」，但接口本身支持任意日期：实测 12/25 还有
+    // 24 条待播、12/26 起一律返回 0（官方日历就排到月底）。所以别被 dates 卡住，
+    // 自己从今天往后推 15 天，尽量多覆盖用户预约的剧。
+    // 用 UTC 算日期，避免本地时区把 00:00 推成前一天。
+    const days = [];
+    if (today && today.length === 8) {
+      const base = Date.UTC(Number(today.slice(0, 4)), Number(today.slice(4, 6)) - 1, Number(today.slice(6, 8)));
+      for (let i = 0; i <= 14; i++) {
+        const d = new Date(base + i * 864e5);
+        days.push(String(d.getUTCFullYear())
+          + String(d.getUTCMonth() + 1).padStart(2, '0')
+          + String(d.getUTCDate()).padStart(2, '0'));
+      }
+    } else {
+      for (const d of (Array.isArray(first.dates) ? first.dates : [])) days.push(String(d));
+    }
     if (!days.length && today) days.push(today);
 
     const pages = [first];
