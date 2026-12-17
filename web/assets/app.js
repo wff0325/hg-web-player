@@ -2359,14 +2359,22 @@
     // （见 kickDecode），它的 currentTime 是那次播放留下的残值。iOS WebKit
     // 上「pause() 之后设 currentTime=0」是异步的，如果 trySeamless 恰好在这
     // 之前换上来，新集就带着残值开播——用户看到的正是「换下一集进度条直接
-    // 跳到中间甚至结尾」。这里在换完身份、下一帧前强制归零。
-    // seekable 未就绪时赋值会被静默忽略，所以 loadedmetadata 里再补一次。
-    // 注意：playEpisode 里如果命中「续播」，会在随后 seek 到历史进度；
-    // 那时 video.currentTime 已 > 0，下面的守卫会放过它，不会把续播打回 0。
+    // 跳到中间甚至结尾」。
+    //
+    // 旧实现用「currentTime > 0.5 就不归零」来保护续播，但那个判据是错的：
+    // iOS 上 play() 的 promise resolve 时元素常已推进几百毫秒，残值本身就
+    // 会 > 0.5，守卫直接把「该清的残值」当成「续播已设好」放过了。残值大小
+    // 取决于 iOS 那一帧推进了多少，所以表现为偶发——残值接近结尾时就是
+    // 「下一集进度直接到底」。
+    // 而且续播（playEpisode 里的 video.currentTime = resume）在 trySeamless
+    // 返回之后才执行，这个时刻根本不可能已经设过续播。
+    // 改用显式标记：这里一律归零，并把元素标记成「续播尚未落定」，
+    // 等 playEpisode 设完续播再清掉标记，避免 loadedmetadata 迟到时覆盖续播。
+    incoming.__pendingSeek = null;   // 还没人设过续播位置
     const seekToZero = () => {
-      if (video !== incoming) return;   // 期间又换集了，别动别人的进度
-      if (video.currentTime > 0.5) return;  // 续播已经设过位置，别覆盖
-      try { video.currentTime = 0; } catch (e) { /* 元数据未就绪，下面再补 */ }
+      if (video !== incoming) return;          // 期间又换集了，别动别人的进度
+      if (incoming.__pendingSeek !== null) return;  // 续播已接管，别覆盖
+      try { incoming.currentTime = 0; } catch (e) { /* 元数据未就绪，下面再补 */ }
     };
     seekToZero();
     dynOn(video, 'loadedmetadata', seekToZero, { once: true });
@@ -2462,6 +2470,9 @@
       loadDanmaku(ep.vid);
       dmAlign();
       if (resume > 3 && resume < (video.duration || 0) - 5) {
+        // 标记续播已接管，否则 trySeamless 里那个 once 的 seekToZero
+        // 如果晚于此处触发（元数据迟到），会把续播位置打回 0。
+        video.__pendingSeek = resume;
         video.currentTime = resume;
         toast(`已续播 ${fmtTime(resume)}`);
         dmAlign();
@@ -2563,6 +2574,9 @@
         try { video.webkitExitFullscreen(); } catch (e) { /* 忽略 */ }
       });
     }
+    // 换了 src 就是全新加载，上一集留下的「续播已接管」标记必须清掉，
+    // 否则本集该归零/该续播时会被旧标记错误跳过。
+    video.__pendingSeek = null;
     // 正常加载不带 _t，浏览器可复用；只有重试时才加时间戳绕开失败响应
     video.src = netRetry > 0 ? url + '&_t=' + Date.now() : url;
     video.load();
