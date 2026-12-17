@@ -338,7 +338,13 @@ function readSampleTable(v, stbl, track) {
   if (stsz != null) {
     const p = stsz.payloadStart() + 4; // 跳过 version/flags
     const uniform = u32(v, p);
-    const count = u32(v, p + 4);
+    let count = u32(v, p + 4);
+    // count 是文件里的 32 位字段，与盒子实际字节数无关：一个 100 字节的 moov
+    // 可以声明 count=0xFFFFFFFF，导致 40 亿次 push 直接把进程撑爆。
+    // 用盒子尺寸推出物理上界：盒头 8 + version/flags 4 + sample_size 4
+    // + sample_count 4 = 20 字节固定开销，之后每个条目 4 字节。
+    const avail = Math.max(0, Math.floor((stsz.size - 20) / 4));
+    if (count > avail) count = avail;
     if (uniform > 0) {
       for (let i = 0; i < count; i++) sizes.push(uniform);
     } else {

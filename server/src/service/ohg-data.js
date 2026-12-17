@@ -755,7 +755,13 @@ async function catalog(channel, pageNum, perPage, selections) {
   const r = await Ohg.shortFilter(q);
   const finalItems = withRank(await orderItems(r.items || [], sel), (page - 1) * size).slice(0, size);
   // 只缓存"下一页"入口；page=1 永远没有预置游标，重新进入必从第一页开始。
-  if (r.cursor) catalogCursors.set(keyPrefix + (page + 1), r.cursor);
+  // 必须限容：selKey 来自请求里的 selections（任意 JSON），每换一组筛选条件
+  // 就新增一个 key，而这个 Map 从不淘汰。加个上限，超了就整体清空——
+  // 代价只是下一次翻页要重新取一次游标，不影响正确性。
+  if (r.cursor) {
+    if (catalogCursors.size >= 500) catalogCursors.clear();
+    catalogCursors.set(keyPrefix + (page + 1), r.cursor);
+  }
   const names = { real: '真人剧', comic: 'AI漫剧', ai: 'AI短剧' };
   return { channel: ch, name: names[ch] || ch, page, total_pages: 999,
     has_more: r.has_more === true, items: finalItems };

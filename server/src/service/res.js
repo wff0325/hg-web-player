@@ -117,12 +117,15 @@ async function sendStaticFile(req, res, file, ext, data, rawUrl) {
   const st = await fsp.stat(file);
   const sig = fileSig(file, st);
 
-  let etag = ETAG_CACHE.get(sig);
-  if (etag === undefined) {
-    etag = '"' + crypto.createHash('sha1').update(data).digest('base64').slice(0, 16) + '"';
-    if (ETAG_CACHE.size > 256) ETAG_CACHE.clear();
-    ETAG_CACHE.set(sig, etag);
-  }
+  const baseTag = (() => {
+    let t = ETAG_CACHE.get(sig);
+    if (t === undefined) {
+      t = crypto.createHash('sha1').update(data).digest('base64').slice(0, 16);
+      if (ETAG_CACHE.size > 256) ETAG_CACHE.clear();
+      ETAG_CACHE.set(sig, t);
+    }
+    return t;
+  })();
 
   // app.js / app.css 的 URL 带内容哈希（?v=<hash>），内容一改 URL 就变，
   // 可以放心长缓存；其余文件（含 index.html）必须每次回源校验。
@@ -130,6 +133,31 @@ async function sendStaticFile(req, res, file, ext, data, rawUrl) {
   const cacheControl = hashed ? 'public, max-age=31536000, immutable' : 'no-cache';
 
   const h = headers(MIME[ext] || 'application/octet-stream', cacheControl);
+  // Vary 必须无条件带上（包括 304 分支）：同一个 URL 有「gzip」和「原样」
+  // 两种表示，缓存和 CDN 必须按 Accept-Encoding 分开存。
+  h.Vary = 'Accept-Encoding';
+
+  // 决定编码要在算 ETag 之前，否则 ETag 只代表明文、却同时用于 gzip 响应：
+  // 客户端先用 gzip 缓存了 app.js，再用不带 gzip 的客户端（或反向代理）带
+  // If-None-Match 请求，会命中同一个 ETag 拿到 304，然后按明文解析 gzip 字节，
+  // 前端直接白屏/语法错误。这里给压缩表示单独的 ETag 后缀。
+  let body = data;
+  let compressed = false;
+  if (COMPRESSIBLE.has(ext)) {
+    const ae = String((req.headers && req.headers['accept-encoding']) || '');
+    if (/\bgzip\b/.test(ae)) {
+      let gz = gzCache.get(sig);
+      if (gz === undefined) {
+        gz = zlib.gzipSync(data, { level: 6 });
+        if (gzCache.size > GZ_CACHE_MAX) gzCache.clear();
+        gzCache.set(sig, gz);
+      }
+      body = gz;
+      compressed = true;
+      h['Content-Encoding'] = 'gzip';
+    }
+  }
+  const etag = '"' + baseTag + (compressed ? '-gz' : '') + '"';
   h.ETag = etag;
 
   // 条件请求命中：直接 304，零字节传输。这是重复访问最快的一条路径。
@@ -145,21 +173,6 @@ async function sendStaticFile(req, res, file, ext, data, rawUrl) {
     }
   }
 
-  let body = data;
-  if (COMPRESSIBLE.has(ext)) {
-    const ae = String((req.headers && req.headers['accept-encoding']) || '');
-    if (/\bgzip\b/.test(ae)) {
-      let gz = gzCache.get(sig);
-      if (gz === undefined) {
-        gz = zlib.gzipSync(data, { level: 6 });
-        if (gzCache.size > GZ_CACHE_MAX) gzCache.clear();
-        gzCache.set(sig, gz);
-      }
-      body = gz;
-      h['Content-Encoding'] = 'gzip';
-      h.Vary = 'Accept-Encoding';
-    }
-  }
   send(req, res, 200, body, h);
 }
 
@@ -220,10 +233,16 @@ function extOf(name) {
   return i < 0 ? '' : name.substring(i);
 }
 
-/** 规范化 POSIX 路径（等价 path.posix.normalize 的常见用法）。 */
+/** 规范化路径（等价 path.posix.normalize 的常见用法）。
+ *
+ *  反斜杠必须也当分隔符处理：原来只按 '/' 切分，'..\\..' 会被当成一个
+ *  普通目录名原样保留；而 path.resolve 在 Windows 上把 '\' 当分隔符，
+ *  于是 `/..\\..\\server\\config/apikeys.json` 这样的请求会逃出 web 目录。
+ *  静态文件分支在鉴权之前，所以这是免鉴权读任意文件（含密钥文件）。
+ *  这里统一两种分隔符，让 '..' 一定能被正确消解。 */
 function normalizePosix(p) {
   const out = [];
-  for (const seg of String(p).split('/')) {
+  for (const seg of String(p).split(/[\/\\]/)) {
     if (seg === '' || seg === '.') continue;
     if (seg === '..') {
       if (out.length > 0) out.pop();

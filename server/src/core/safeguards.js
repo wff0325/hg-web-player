@@ -101,11 +101,18 @@ function weigh(v, depth = 0) {
     if (typeof v === 'string') return 40 + v.length * 2;
     if (Buffer.isBuffer(v) || v instanceof Uint8Array) return 16 + v.length;
     if (typeof v === 'number' || typeof v === 'boolean') return 16;
+    // 提前退出阈值原来是 1MB，这会让缓存的内存统计严重失真：
+    // 一个真实占 20MB 的数组，weigh 只报 1MB（实测低估 19.6 倍），
+    // 而 cacheSet 用它当 weight、MAX_BYTES 拿它做淘汰判据——
+    // 于是「超过 128MB 就淘汰」永远不会触发，MAX_ENTRIES 成了唯一约束。
+    // 阈值提到 16MB：仍能避免对病态大的对象做无意义的深遍历，
+    // 但正常量级的数据（长剧集分集列表等）可以被准确计量。
+    const CAP = 16 << 20;
     if (Array.isArray(v)) {
       let sum = 48;
       for (const o of v) {
         sum += 16 + weigh(o, depth + 1);
-        if (sum > (1 << 20)) return sum;
+        if (sum > CAP) return sum;
       }
       return sum;
     }
@@ -113,7 +120,7 @@ function weigh(v, depth = 0) {
       let sum = 48;
       for (const k of Object.keys(v)) {
         sum += 48 + weigh(k, depth + 1) + weigh(v[k], depth + 1);
-        if (sum > (1 << 20)) return sum;
+        if (sum > CAP) return sum;
       }
       return sum;
     }

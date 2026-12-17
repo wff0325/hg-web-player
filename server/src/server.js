@@ -884,6 +884,10 @@ class Server {
     if (method === 'GET' && pathname === '/debug/mem') {
       // 临时诊断：报告内存，并按 mb 参数申请内存看是否被 LVE 杀掉
       const mb = Number.parseInt(q.mb !== undefined ? q.mb : '0', 10) || 0;
+      // 必须封顶：Buffer.alloc 要的是堆外 ArrayBuffer，不受 --max-old-space-size
+      // 约束，会直接向操作系统要内存。原来没有上限，一个 /debug/mem?mb=100000
+      // 就能把进程顶到内核 OOM killer 或容器内存限制上被打死。
+      if (mb > 256) { Res.fail(req, res, 400, 'mb 上限 256'); return; }
       const before = process.memoryUsage();
       const hold = [];
       for (let i = 0; i < mb; i++) hold.push(Buffer.alloc(1024 * 1024, 1));
@@ -1612,7 +1616,13 @@ function parseRange(ep, total) {
   const m = /^(\d+)-(\d+)$/.exec(ep);
   if (m) {
     const a = Number.parseInt(m[1], 10);
-    const b = Number.parseInt(m[2], 10);
+    let b = Number.parseInt(m[2], 10);
+    // 必须封顶：这个循环在单线程事件循环里同步跑，ep=1-999999999 会分配
+    // 几千万个元素并阻塞数十秒（V8 的 Set 还有大小上限，超了抛 RangeError
+    // 被 catch 转 502，期间所有请求全部无响应）。集号不可能超过总集数，
+    // 这里直接用 total 截断；total 未知时按一个宽松的硬上限兜底。
+    const cap = Number.isFinite(total) && total > 0 ? total : 10000;
+    if (b > cap) b = cap;
     for (let i = a; i <= b; i++) out.add(i);
     return out;
   }

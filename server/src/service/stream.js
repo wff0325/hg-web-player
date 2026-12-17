@@ -323,7 +323,12 @@ async function download(url, dest) {
     // 真写满了：清空缓存再试一次，仍失败就把可读的错误抛出去
     if (/ENOSPC|no space left/i.test(String(e && e.message))) {
       Log.warn('写盘空间不足，清空缓存后重试：' + dest);
-      try { pruneCache(0); } catch (ignore) { /* 忽略 */ }
+      // 这里必须传 1 而不是 0。pruneCache 的判定是 `overFiles = limit > 0 && ...`，
+      // 传 0 会让按数量淘汰这一路整个失效，只剩体积上限在起作用——
+      // 而磁盘满往往正是被孤儿临时文件占掉的、总量又没超过体积上限，
+      // 结果就是「清空缓存」一个文件都没删，紧接着第二次下载照样 ENOSPC。
+      // 传 1 = 只保留最近那一个（正在播的），其余全删。
+      try { pruneCache(1); } catch (ignore) { /* 忽略 */ }
       const out2 = await Http.sendToFileParallel(url, tmp, opts);
       fs.renameSync(tmp, dest);
       return { bytes: out2.bytes, connections: out2.connections };
@@ -688,7 +693,16 @@ function cachePaths(vid, quality) {
   const q = (quality === null || quality === undefined) ? '' : String(quality);
   let safeQ = q.replace(/[^\w]/g, '');
   if (safeQ === '') safeQ = 'best';
-  const base = path.join(cacheDir(), vid + '_' + safeQ);
+  // vid 必须校验：它直接参与 path.join 拼缓存路径，而 /stream?vid=... 的入参
+  // 来自请求、此前没有任何格式检查。quality 做了净化，vid 没做——
+  // vid="../../server/config/apikeys" 会让 base 落到 cacheDir 之外。
+  // 目前上游取址会用非法 vid 失败而拦下，但这是唯一防线，
+  // 任何将来新增的直传入口都会变成任意路径读写。vid 实际只会是纯数字。
+  const safeVid = String(vid === null || vid === undefined ? '' : vid);
+  // 只允许字母数字下划线连字符（实际数据是纯数字串）。关键是排除路径分隔符
+  // 和 '.'：'..' 与 '/'、'\' 都能把 path.join 带出 cacheDir。
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(safeVid)) throw new Error('非法 vid：' + safeVid.slice(0, 40));
+  const base = path.join(cacheDir(), safeVid + '_' + safeQ);
   return new Paths3(base + '.mp4', base + '.play.mp4', base + '.raw.mp4');
 }
 
@@ -696,16 +710,22 @@ function cachePaths(vid, quality) {
 /** 成品是否含字节跳动私有 FourCC（bvc1/bvc2/bv1C/bv2C）——浏览器不认，会黑屏有声音。
  *  只扫头部（moov 通常在文件前部），命中就当坏缓存重新减壳。 */
 function hasPrivateCodec(path) {
+  // fd 必须在 finally 里关：原来 openSync 成功后，只要 statSync / readSync
+  // 抛错（文件被并发删除、权限变化、Windows 文件锁）就永远不会 closeSync，
+  // 而每个 /stream 请求都会走这条路径——播放期间点「删除缓存」、或反复拖动
+  // 进度条，fd 就会一直累积到句柄耗尽。
+  let fd = null;
   try {
-    const fd = fs.openSync(path, 'r');
+    fd = fs.openSync(path, 'r');
     const size = Math.min(fs.statSync(path).size, 128 * 1024);
     const head = Buffer.alloc(size);
     fs.readSync(fd, head, 0, size, 0);
-    fs.closeSync(fd);
     for (const t of ['bvc1', 'bvc2', 'bv1C', 'bv2C']) {
       if (head.includes(Buffer.from(t))) return true;
     }
-  } catch (e) { /* 读不到就当正常，交给后续流程 */ }
+  } catch (e) { /* 读不到就当正常，交给后续流程 */ } finally {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (ig) { /* 忽略 */ } }
+  }
   return false;
 }
 

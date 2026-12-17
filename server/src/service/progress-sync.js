@@ -119,10 +119,21 @@ class ProgressSync {
     return buckets[k];
   }
 
-  /** 拉取某码某类的全部数据。 */
+  /** 拉取某码某类的全部数据。
+   *
+   *  必须走只读路径：原来这里用 bucketFor，而它会无条件把新码写进 this.codes。
+   *  于是 GET 一个从不存在的码也会永久占一个槽位，而 pruneCodes 只在 merge 里
+   *  调用，GET 完全不淘汰——MAX_CODES=200 形同虚设。码只要匹配
+   *  /^[A-Za-z0-9_-]{4,32}$/，刷不同随机码就能把 codes 撑到几万个；
+   *  save() 又会把整个 codes 对象 JSON.stringify 后同步写盘，
+   *  每次上报都要序列化几 MB 并阻塞事件循环。 */
   get(code, kind) {
     if (!this.validCode(code)) return { ok: false, error: '同步码格式不正确' };
-    const bucket = this.bucketFor(code, kind);
+    const buckets = this.codes.get(code);
+    // 没这个码：直接返回空，不写入（见上方说明）。返回结构与正常路径保持一致。
+    if (!buckets) return { ok: true, items: {} };
+    const bucket = buckets[ProgressSync.validKind(kind) ? kind : 'history'];
+    if (!bucket) return { ok: true, items: {} };
     const items = {};
     for (const [sid, r] of bucket) items[sid] = r;
     return { ok: true, items };

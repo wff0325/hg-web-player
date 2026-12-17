@@ -67,8 +67,26 @@ function sendOnce(req, redirectsLeft) {
       timeout: req.timeoutMs || 30000,
     }, (res) => {
       const chunks = [];
+      // 只靠 end 来 resolve 是不够的：上游/CDN 断流、RST、代理超时时，响应流会
+      // 触发 aborted + error + close，**没有 end**。此时 resolve 和 reject 都不会
+      // 执行，Promise 永久 pending —— 而 Http.send 是全项目所有出站请求的唯一入口
+      // （client / ssr / web-source / danmaku / watchdog / launcher 都走它），
+      // 一次断流就永久挂住一份 chunks 和一条 socket；再叠加 Safeguards.Throttle
+      // 的串行链，后续所有上游调用都会排队卡死。
+      // 这里用 settled 标志保证只 settle 一次，并在 error / 提前 close 时 reject。
+      let settled = false;
+      const finish = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        fn(arg);
+      };
+      res.on('error', (e) => finish(reject, e));
+      res.on('close', () => {
+        // complete=false 表示响应体没读完就断了
+        if (!res.complete) finish(reject, new Error('响应提前结束'));
+      });
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
+      res.on('end', () => finish(() => {
         const buf = Buffer.concat(chunks);
         const loc = res.headers.location;
         if (redirectsLeft > 0 && res.statusCode >= 300 && res.statusCode < 400 && loc) {
@@ -88,7 +106,7 @@ function sendOnce(req, redirectsLeft) {
           return;
         }
         resolve(new Resp(res.statusCode, buf, res.headers));
-      });
+      }));
     });
     r.on('timeout', () => r.destroy(new Error('请求超时')));
     r.on('error', reject);
@@ -186,10 +204,26 @@ function sendToFileOnce(url, destPath, opts, redirectsLeft) {
       }
       const ws = fs.createWriteStream(destPath);
       let bytes = 0;
+      // 源断流时必须把写流也销毁。原来 res.on('error', reject) 只 reject 了
+      // Promise，ws 还开着：fd 泄漏，destPath 上留下半截文件；而 finish 依赖
+      // flush 完成，源已 error 时它永远不会触发，于是这个 Promise 同样挂住。
+      // 调用方（stream.js）的 catch 只会 unlink，Windows 上 ws 仍持有句柄时
+      // unlink 报 EBUSY 被吞掉，孤儿 .part 就永久留在缓存目录里。
+      let done = false;
+      const finishOnce = (fn, arg) => {
+        if (done) return;
+        done = true;
+        fn(arg);
+      };
       res.on('data', (c) => { bytes += c.length; });
-      res.on('error', reject);
-      ws.on('error', reject);
-      ws.on('finish', () => resolve({ status, bytes }));
+      res.on('error', (e) => { try { ws.destroy(); } catch (ig) { /* 忽略 */ } finishOnce(reject, e); });
+      res.on('close', () => {
+        if (res.complete) return;
+        try { ws.destroy(); } catch (ig) { /* 忽略 */ }
+        finishOnce(reject, new Error('下载响应提前结束'));
+      });
+      ws.on('error', (e) => finishOnce(reject, e));
+      ws.on('finish', () => finishOnce(resolve, { status, bytes }));
       res.pipe(ws);
     });
     req.on('timeout', () => { req.destroy(new Error('下载超时')); });
