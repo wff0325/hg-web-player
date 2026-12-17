@@ -1153,10 +1153,16 @@
       if (!title) return;                       // 还是查不到，下次渲染再试
       favBackfillDone.add(sid);
       let dirty = false;
-      // 收藏和观看历史都可能有这条脏记录，两处一起补
+      // 收藏和观看历史都可能有这条脏记录，两处一起补。
+      //
+      // 注意必须用箭头包一层：records.favs 这类方法是**未绑定**的引用，
+      // 解构出来单独调用时 this 是 undefined（IIFE 是严格模式），
+      // 会在 records.get 里读 this.prefix 时抛 TypeError。
+      // 那样 favBackfillBusy 永远不释放、favBackfillDone 永远为空，
+      // 「剧名待补全」再也补不回来，而且每次渲染都会重打一次 /detail。
       for (const [get, set] of [
-        [records.favs, records.setFavs],
-        [records.history, records.setHistory],
+        [() => records.favs(), (v) => records.setFavs(v)],
+        [() => records.history(), (v) => records.setHistory(v)],
       ]) {
         const box = get();
         const rec = box[sid];
@@ -1841,6 +1847,7 @@
     document.body.classList.remove('hero-bg-view');
     if (!keepHash) history.replaceState(null, '', '#/d/' + seriesId);
     detail = { seriesId, meta: null, episodes: [] };
+    setDetailBtnsEnabled(true);     // 新剧进来先复位，别带着上一部失败时的禁用态
     detailNext = null;              // 切剧先清掉上一部的下一季状态
     detailNextToken += 1;           // 让上一部未完成的探测结果作废
     const sh = $('seasonsHead'); const sl = $('seasonList');
@@ -1937,7 +1944,28 @@
       loadComments(seriesId);
       loadRecommend(seriesId);
     } catch (e) {
-      $('detailIntro').textContent = '加载失败：' + (e.message || '');
+      // 失败时 detail.meta 仍是 null、episodes 是空数组（初始化值），
+      // 页面会停在「加载中…」和空选集区：用户点收藏会看到「剧集信息还在
+      // 加载」，点播放直接 return 毫无反应，看起来像页面坏了。
+      // 这里把状态和提示都明确下来，让用户知道该返回重试。
+      $('detailIntro').textContent = '加载失败：' + (e.message || '网络异常') + '（可返回后重新进入）';
+      $('detailTitle').textContent = $('detailTitle').textContent === '加载中…'
+        ? '加载失败' : $('detailTitle').textContent;
+      $('epCount').textContent = '加载失败';
+      $('epGrid').innerHTML = '<div class="empty">剧集列表加载失败，返回后重新进入即可</div>';
+      $('recommendHead').hidden = true;
+      $('recommendGrid').innerHTML = '';
+      // 按钮回到「不可操作」状态，避免用户反复点没反应还不知道为什么。
+      // openDetail 开头会统一复位（见那里的 setDetailBtnsEnabled）。
+      setDetailBtnsEnabled(false);
+    }
+  }
+
+  /** 详情页三个主按钮的统一启停。加载失败时禁用，避免用户反复点却毫无反应。 */
+  function setDetailBtnsEnabled(on) {
+    for (const id of ['playFirst', 'favBtn', 'reserveBtn']) {
+      const b = $(id);
+      if (b) b.disabled = !on;
     }
   }
 
@@ -2458,8 +2486,12 @@
       el.muted = true;
       const p2 = el.play();
       if (!p2 || typeof p2.then !== 'function') return;
-      p2.then(() => { el.muted = !!wantMuted; })
-        .catch(() => {
+      p2.then(() => {
+        // 用户在这次异步等待期间可能已经暂停：不该再自动改状态，
+        // 否则会绕开用户的暂停意图。
+        if (el.paused) return;
+        el.muted = !!wantMuted;
+      }).catch(() => {
           $('bigPlay').classList.remove('hide');
           if (play.locked) setLocked(false);
         });
@@ -2513,8 +2545,12 @@
       loadDanmaku(ep.vid);    // 弹幕与片源并行拉，互不阻塞
     }
     // iOS 原生全屏下换集：改 src + load() 会把 <video> 踢出系统全屏，
-    // 这里尝试重进（成功则全屏连播不断，失败则正常退出，见 nativeFsResume）
-    nativeFsResume();
+    // 这里尝试重进（成功则全屏连播不断，失败则正常退出，见 nativeFsResume）。
+    // seamless 分支不用调：trySeamless 里已经挡掉了「正在原生全屏」的情况
+    // （那种情况强制走普通换源），而且 seamless 会交换 video / videoBack 的
+    // 元素身份，nativeFsResume 捕获的旧元素此时已被 removeAttribute('src')，
+    // 重试阶梯只会打在死元素上，白等几轮。
+    if (!seamless) nativeFsResume();
 
     // 看一集就往后预热 5 集 + 弹幕预取 + 标记活跃：当前集一开始加载就排队，
     // 不再依赖 playing 事件（禁自动播放 / 用户暂停时 playing 不来，预热就永远不发）。
@@ -4722,6 +4758,13 @@
 
   window.addEventListener('scroll', () => {
     if (home.view === 'mine' || home.done || home.loading) return;
+    // 详情页 / 播放器 / 搜索页都是 position:fixed 的全屏层，背后的首页仍然
+    // 可以滚动；enterIosFs 里的 window.scrollTo(0,1) 这类程序化滚动同样会
+    // 触发这里。不加这几道守卫，用户明明已经不在首页，后台还在一页页地
+    // 请求 /rank 或 /catalog（每页 30 条，最多到 600 条、约 20 次请求），
+    // 既耗流量又容易被上游限流。
+    if (document.hidden) return;
+    if (!detailPage.hidden || !searchPage.hidden || !player.hidden) return;
     if (window.innerHeight + window.scrollY >= document.body.scrollHeight - 800) loadHome();
   }, { passive: true });
 
