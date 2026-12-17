@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.49",
-  "note": "修复「下一集进度偶发直接跳到底」（用户反馈：还是有下一集进度直接到底的情况，偶发性的）。根因在 trySeamless 的 seekToZero 守卫判据写错了：它用 video.currentTime > 0.5 来区分「续播已经设好位置」和「kickDecode 留下的残值」，但这两件事根本分不出来——iOS WebKit 上 play() 的 promise resolve 时元素常已推进几百毫秒，残值本身就 > 0.5，于是守卫把「该清掉的残值」当成「续播已设好」直接放过了，新集带着残值开播；残值恰好接近结尾时就是进度条直接到底。残值大小取决于 iOS 那一帧推进了多少，所以是偶发而非必现。另外这个守卫的前提本身也不成立：playEpisode 里的续播赋值（video.currentTime = resume）是在 trySeamless 返回之后才执行的，seekToZero 运行的那一刻根本不可能已经设过续播。改用显式标记 __pendingSeek：seamless 换上来时置 null 并一律归零，playEpisode 设续播时写入 resume 值，seekToZero 只在标记仍为 null 时才归零（保护元数据迟到时覆盖续播）；loadSource 换 src 时也重置该标记，避免上一集的脏值错误跳过本集的归零或续播。自检 232/233（唯一失败项是 ffmpeg 可用，本机未安装，与本次改动无关）。"
+  "version": "v2.6.50",
+  "note": "代码审查修复三处隐患。①观看历史无界增长导致 localStorage 配额爆掉（最严重）。records.history 里每条记录都带剧名和封面 URL（封面链接常有上百字符），以前从没有上限——看得越多越接近 localStorage 约 5MB 的配额，撑爆后 store.set 里的 try/catch 会把 QuotaExceededError 完全静默吞掉，表现为「观看进度莫名丢失」「收藏没了」，不报错也查不出来。新增 pruneHistory：按 ts 只保留最近 200 条，收藏（favs）不受影响。②配额失败不再静默：store.set 现在返回成功/失败并置 storeQuotaHit 标记（写入成功时清掉），saveProgress 检测到写失败时明确提示「本地存储已满，观看进度可能无法保存，请到我的清空记录」，每会话只提示一次；records.set 同步透传返回值。③refreshClientConfig 的 fetch 补超时（新增 fetchWithTimeout，用 AbortController 手写以兼容旧版 Safari / 微信内置）。boot() 里是 `await refreshClientConfig(true)`，原来没有超时——网络不通或服务端无响应时这个请求会一直挂着，整个首屏初始化（画质、音量、主题、路由、首页数据）全被卡住，用户看到一片空白且不报错；现在 3 秒拿不到就带着原密钥继续。自检 232/233（唯一失败项是 ffmpeg 可用，本机未安装，与本次改动无关）。"
 }

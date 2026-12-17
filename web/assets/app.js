@@ -30,9 +30,23 @@
     if (html !== undefined) n.innerHTML = html;
     return n;
   };
+  // 本地存储写入失败（几乎只有 QuotaExceededError）时置为 true。
+  // 以前这里完全静默，配额一满就出现「进度莫名丢失、收藏没了」且无从排查；
+  // 现在留个标记，由 UI 层提示用户去「我的 → 清空记录」腾空间。
+  let storeQuotaHit = false;
+  let quotaWarned = false;     // 配额告警本次会话是否已弹过
   const store = {
     get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } },
-    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+    set(k, v) {
+      try {
+        localStorage.setItem(k, JSON.stringify(v));
+        storeQuotaHit = false;      // 这次写成功了，说明空间已够，清掉标记
+        return true;
+      } catch (e) {
+        storeQuotaHit = true;
+        return false;
+      }
+    }
   };
 
   /* 记录存储：本机 / 账号两套，各用独立前缀，互不覆盖。
@@ -42,7 +56,7 @@
     scope: 'local',
     prefix() { return this.scope === 'account' ? 'acc.' : 'mr.'; },
     get(name, d) { return store.get(this.prefix() + name, d); },
-    set(name, v) { store.set(this.prefix() + name, v); },
+    set(name, v) { return store.set(this.prefix() + name, v); },
     history() { return this.get('history', {}); },
     setHistory(v) { this.set('history', v); },
     favs() { return this.get('fav', {}); },
@@ -205,11 +219,26 @@
   /* ---------------- 网络 ---------------- */
   /* 从后端拉当前密钥：后端轮换后这里会自动跟上，不用手改 config.js */
   let configFetchedAt = 0;
+  /** 带超时的 fetch。AbortSignal.timeout 在旧版 Safari / 微信内置上不存在，
+   *  所以用 AbortController + setTimeout 手写，兼容性最广。
+   *  超时会抛 AbortError，调用方的 try/catch 照常接住。 */
+  function fetchWithTimeout(url, init, ms) {
+    if (typeof AbortController !== 'function') return fetch(url, init);   // 太老的环境只能直连
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), ms || 8000);
+    const opts = Object.assign({}, init, { signal: ac.signal });
+    return fetch(url, opts).finally(() => clearTimeout(timer));
+  }
+
   async function refreshClientConfig(force) {
     const now = Date.now();
     if (!force && now - configFetchedAt < 60 * 1000) return false;
     try {
-      const r = await fetch(`${API}/client-config`, { cache: 'no-store' });
+      // 必须有超时：boot() 里是 `await refreshClientConfig(true)`，
+      // 没有超时的话，网络不通 / 服务端无响应时这个 fetch 会一直挂着，
+      // 整个首屏初始化（画质、音量、主题、路由、首页数据）全被卡住，
+      // 用户看到的是一片空白且不报错。3 秒拿不到就走原密钥继续。
+      const r = await fetchWithTimeout(`${API}/client-config`, { cache: 'no-store' }, 3000);
       if (!r.ok) return false;
       const j = await r.json();
       let changed = false;
@@ -2704,6 +2733,24 @@
     if (home.view === 'mine') renderMine();
   }
 
+  /** 观看历史上限：只保留最近 HIST_MAX 条。
+   *
+   *  localStorage 只有约 5MB，而每条记录都带剧名和封面 URL（封面链接常有
+   * 上百字符）。历史以前是**无界增长**的——看得越多，写入越接近配额上限，
+   * 一旦撑爆，store.set 里的 try/catch 会把 QuotaExceededError 静默吞掉，
+   * 表现为「进度莫名丢失」「收藏没了」，而且不报错、无从排查。
+   * 按 ts 保留最近的若干条，把占用压到可控范围。收藏（favs）不在此列，
+   * 那是用户明确要留下的。 */
+  const HIST_MAX = 200;
+  function pruneHistory(hist) {
+    const keys = Object.keys(hist);
+    if (keys.length <= HIST_MAX) return;
+    // 按时间戳升序，删掉最旧的，直到回到上限
+    keys.sort((a, b) => (Number(hist[a] && hist[a].ts) || 0) - (Number(hist[b] && hist[b].ts) || 0));
+    const drop = keys.length - HIST_MAX;
+    for (let i = 0; i < drop; i++) delete hist[keys[i]];
+  }
+
   function saveProgress(force) {
     const ep = currentEp();
     if (!ep || !detail.seriesId) return;
@@ -2720,7 +2767,14 @@
       t,
       ts: Date.now()
     };
+    pruneHistory(hist);
     records.setHistory(hist);
+    // 写不进去说明本地空间满了：这一次进度已经丢了，明确告知，
+    // 否则用户只会觉得「进度怎么又没了」。每会话只提示一次，别每集都弹。
+    if (storeQuotaHit && !quotaWarned) {
+      quotaWarned = true;
+      toast('本地存储已满，观看进度可能无法保存。请到「我的」清空记录或清理缓存', 4200);
+    }
     syncPushOne(hist[detail.seriesId], force);   // 同步到其它设备（节流，失败不影响播放）
   }
 
