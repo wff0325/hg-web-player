@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.50",
-  "note": "代码审查修复三处隐患。①观看历史无界增长导致 localStorage 配额爆掉（最严重）。records.history 里每条记录都带剧名和封面 URL（封面链接常有上百字符），以前从没有上限——看得越多越接近 localStorage 约 5MB 的配额，撑爆后 store.set 里的 try/catch 会把 QuotaExceededError 完全静默吞掉，表现为「观看进度莫名丢失」「收藏没了」，不报错也查不出来。新增 pruneHistory：按 ts 只保留最近 200 条，收藏（favs）不受影响。②配额失败不再静默：store.set 现在返回成功/失败并置 storeQuotaHit 标记（写入成功时清掉），saveProgress 检测到写失败时明确提示「本地存储已满，观看进度可能无法保存，请到我的清空记录」，每会话只提示一次；records.set 同步透传返回值。③refreshClientConfig 的 fetch 补超时（新增 fetchWithTimeout，用 AbortController 手写以兼容旧版 Safari / 微信内置）。boot() 里是 `await refreshClientConfig(true)`，原来没有超时——网络不通或服务端无响应时这个请求会一直挂着，整个首屏初始化（画质、音量、主题、路由、首页数据）全被卡住，用户看到一片空白且不报错；现在 3 秒拿不到就带着原密钥继续。自检 232/233（唯一失败项是 ffmpeg 可用，本机未安装，与本次改动无关）。"
+  "version": "v2.6.51",
+  "note": "预约检查的重复落盘修复（性能）。checkReservedSeasons 在 for 循环里每个分支都直接调 saveReservations(all)，而该函数内部会触发一次云端全量同步（syncPushKind('resv')）——预约有 13 条全过期时就是 13 次 localStorage 写入 + 13 次网络请求，既慢又容易被上游限流。改成循环内只改内存并设 dirty 标记（两处：播放历史命中需销账、下一季名字/季号有更新），循环结束统一落盘同步一次；逐条销账的 syncPushDelete 保留——那是按 key 删除单条，不能合并成一次全量推送。自检 232/233（唯一失败项是 ffmpeg 可用，本机未安装，与本次改动无关）。"
 }

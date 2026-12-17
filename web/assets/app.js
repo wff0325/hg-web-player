@@ -3367,6 +3367,12 @@
     const keys = Object.keys(all);
     if (keys.length === 0) return [];
     const hits = [];
+    // 循环里只改内存，结束后统一落盘 + 同步一次。
+    //
+    // 以前每个分支都直接调 saveReservations(all)，而它会触发一次云端全量同步
+    // （syncPushKind('resv')）。预约有 13 条全过期时就是 13 次写入 + 13 次
+    // 网络请求，既慢又容易被上游限流。改成脏标记，循环末尾一次性保存。
+    let dirty = false;
     // 逐个查（预约数量通常很少），并发会导致上游限流
     for (const sid of keys) {
       const r = all[sid];
@@ -3383,7 +3389,7 @@
       const seenCur = hist[String(sid)];
       if (seenNew || seenCur) {
         delete all[sid];
-        saveReservations(all);
+        dirty = true;
         syncPushDelete('resv', sid);
         continue;
       }
@@ -3424,7 +3430,7 @@
             } else {
               all[sid].online = false;   // 还没上线，只更新名字
             }
-            saveReservations(all);
+            dirty = true;   // 名字/季号有更新，循环末尾统一落盘
           }
         }
       } catch (e) { /* 接口不可用：本次不更新，下次打开再查 */ }
@@ -3432,6 +3438,8 @@
       // 不用 notifiedNum 判断「弹过没有」——弹窗只是提醒，没播放下次打开继续弹。
       if (found) hits.push(found);
     }
+    // 整轮检查只落盘 + 同步一次（见循环开头的 dirty 说明）
+    if (dirty) saveReservations(all);
     return hits;
   }
 
