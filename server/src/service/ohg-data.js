@@ -27,7 +27,13 @@ let ratingSaveTimer = null;
 const ratingQueue = [];
 const ratingInflight = new Set();
 let ratingActive = 0;
-const RATING_CONCURRENCY = 4;
+let ratingPumpTimer = null;
+let ratingNextAt = 0;
+// 并发降到 2、每次间隔 250ms：官网 SSR 详情页单次要 1~2s、几百 KB，
+// 首页一屏就能排进几十个待补评分。以前 4 并发连发会把出站连接和上游配额
+// 占满（和 SDK 请求抢同一条链路），反而拖慢首页首屏。
+const RATING_CONCURRENCY = 2;
+const RATING_GAP_MS = 250;
 
 function ratingLoad() {
   if (ratingMap) return ratingMap;
@@ -61,8 +67,17 @@ function ratingSave() {
 
 function ratingPump() {
   while (ratingActive < RATING_CONCURRENCY && ratingQueue.length) {
+    const now = Date.now();
+    if (now < ratingNextAt) {
+      if (ratingPumpTimer === null) {
+        ratingPumpTimer = setTimeout(() => { ratingPumpTimer = null; ratingPump(); }, ratingNextAt - now);
+        if (ratingPumpTimer.unref) ratingPumpTimer.unref();
+      }
+      return;
+    }
     const sid = ratingQueue.shift();
     if (ratingInflight.has(sid)) continue;
+    ratingNextAt = now + RATING_GAP_MS;
     ratingInflight.add(sid);
     ratingActive++;
     Ssr.score(sid).then((s) => {

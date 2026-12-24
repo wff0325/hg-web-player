@@ -70,28 +70,34 @@ function webVersion(webDir) {
  *  缓存热时 2~5ms；冷启动最多等 150ms，等不到就返回 ''（客户端照旧走接口，不拖慢 HTML）。
  *  结果按内容缓存 5 秒，避免每个请求都重复拼一遍。 */
 let bootHeadCache = { at: 0, html: '' };
+let bootInflight = null;
 function escAttr(s) {
   return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
 }
-async function bootHeadHtml() {
+function bootHeadHtml() {
   const now = Date.now();
-  if (bootHeadCache.html && now - bootHeadCache.at < 5000) return bootHeadCache.html;
-  try {
-    const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 150));
-    const data = await Promise.race([OhgData.homeBoot().catch(() => null), timeout]);
-    if (!data) return '';
-    const json = JSON.stringify(data).replace(/</g, '\\u003c');
-    const first = data.rank && data.rank.items && data.rank.items[0];
-    const cover = first && first.cover ? String(first.cover) : '';
-    const pre = cover
-      ? `<link rel="preload" as="image" href="${escAttr(cover)}" fetchpriority="high">`
-      : '';
-    const html = pre + `<script>window.__BOOT_HOME__=${json};</script>`;
-    bootHeadCache = { at: now, html };
-    return html;
-  } catch (e) {
-    return '';
-  }
+  if (bootHeadCache.html && now - bootHeadCache.at < 5000) return Promise.resolve(bootHeadCache.html);
+  // 同一时刻多个首屏请求只跑一份 homeBoot，避免重复拼装/重复触发上游
+  if (bootInflight) return bootInflight;
+  bootInflight = (async () => {
+    try {
+      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 150));
+      const data = await Promise.race([OhgData.homeBoot().catch(() => null), timeout]);
+      if (!data) return '';
+      const json = JSON.stringify(data).replace(/</g, '\\u003c');
+      const first = data.rank && data.rank.items && data.rank.items[0];
+      const cover = first && first.cover ? String(first.cover) : '';
+      const pre = cover
+        ? `<link rel="preload" as="image" href="${escAttr(cover)}" fetchpriority="high">`
+        : '';
+      const html = pre + `<script>window.__BOOT_HOME__=${json};</script>`;
+      bootHeadCache = { at: now, html };
+      return html;
+    } catch (e) {
+      return '';
+    }
+  })().finally(() => { bootInflight = null; });
+  return bootInflight;
 }
 
 /** 触发空闲清理的桶数量阈值：HG_RATE_BUCKETS_MAX，默认 4096。 */
