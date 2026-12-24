@@ -150,8 +150,10 @@ async function callSdk(m, args) {
       Log.info('SDK 匿名响应为空（' + m + '），重建客户端后重试一次');
     }
     clientPromise = null;
-    // 内存缓存里的坏结果（如果有）一并失效
+    // 内存缓存里的坏结果（如果有）一并失效（连同体积计数一起清零，
+    // 否则 cacheBytes 只增不减，之后每次写入都会被误判超限把缓存清到只剩 1 条）
     cache.clear();
+    cacheBytes = 0;
     const c2 = await getClient();
     return c2[m](...args);
   }
@@ -273,10 +275,17 @@ function diskFlush() {
     let bytes = 0;
     // 按写入顺序（旧→新）遍历，先收集再按体积从旧往新截断，
     // 保证落盘文件不超过上限（内存已限，这里是双保险，防止重启前堆量）。
+    // 每条用 cachePut 时已经序列化好的 json（entry.json），不再整包重新 stringify
+    // ——14MB 缓存整包 stringify 要 40ms+，每 2 秒一次会卡住事件循环。
     for (const [k, hit] of cache) {
       const m = k.split(':', 1)[0];
       if (!CACHE_TTL[m] || NO_CACHE.has(m)) continue;
-      entries.push({ k, t: now, v: hit.value, s: hit.size || 0 });
+      let ej = hit.json;
+      if (typeof ej !== 'string') {
+        try { ej = JSON.stringify(hit.value); } catch (e) { continue; }
+        hit.json = ej;   // 磁盘恢复进来的条目：序列化一次后缓存复用
+      }
+      entries.push({ k, t: now, s: hit.size || ej.length, json: ej });
       bytes += hit.size || 0;
     }
     let from = 0;
@@ -284,9 +293,11 @@ function diskFlush() {
       bytes -= entries[from].s;
       from++;
     }
-    const kept = entries.slice(from).map((e) => ({ k: e.k, t: e.t, v: e.v }));
+    const kept = entries.slice(from);
     const tmp = DISK_CACHE + '.tmp';
-    const json = JSON.stringify({ saved_at: now, entries: kept });
+    const json = '{"saved_at":' + now + ',"entries":['
+      + kept.map((e) => '{"k":' + JSON.stringify(e.k) + ',"t":' + e.t + ',"v":' + e.json + ',"s":' + e.s + '}').join(',')
+      + ']}';
     // 异步写盘：缓存文件 10MB+，同步写会卡住事件循环；写入期间有新数据就再排一次。
     diskWriting = true;
     fs.mkdir(path.dirname(DISK_CACHE), { recursive: true }, (mkErr) => {
@@ -332,15 +343,31 @@ function cacheGet(key, ttl) {
   const age = Date.now() - hit.at;
   if (age < ttl) { cacheHits++; return { value: hit.value, stale: false }; }
   if (age < STALE_MAX) return { value: hit.value, stale: true };   // 过期兜底
+  // 彻底过期删除：必须同时扣掉体积，否则 cacheBytes 只增不减，
+  // 攒到超过上限后每次写入都会把别的条目全淘汰掉，缓存退化到只剩 1 条
+  // （线上实测：entries 恒为 1、命中率 55%、每次刷新首页要等 4~6 秒）。
+  cacheBytes -= hit.size || 0;
+  if (cacheBytes < 0) cacheBytes = 0;
   cache.delete(key);
   return { value: undefined, stale: false };
 }
 
 function cachePut(key, value) {
-  const size = approxSize(value);
+  const m = key.split(':', 1)[0];
+  // 只有声明 TTL 的方法才落盘；resolvePlayback 等敏感数据不碰磁盘
+  const diskEligible = !!(CACHE_TTL[m] && !NO_CACHE.has(m));
+  let size;
+  let json = null;
+  if (diskEligible) {
+    // 落盘条目在这里序列化一次并存下来（diskFlush 直接拼字符串），
+    // 避免每次落盘把整个 14MB 缓存重新 JSON.stringify 一遍卡住事件循环
+    try { json = JSON.stringify(value); size = json.length; } catch (e) { size = approxSize(value); json = null; }
+  } else {
+    size = approxSize(value);
+  }
   const old = cache.get(key);
   if (old) cacheBytes -= old.size || 0;
-  cache.set(key, { at: Date.now(), value, size });
+  cache.set(key, { at: Date.now(), value, size, json });
   cacheBytes += size;
   // 双重上限：条数 500 + 体积（默认 24MB）。任一超出就从最旧的开始淘汰，
   // 但至少留 1 条，避免单条超大把缓存清空。
@@ -352,9 +379,7 @@ function cachePut(key, value) {
     cache.delete(k);
   }
   if (cacheBytes < 0) cacheBytes = 0;
-  // 只有声明 TTL 的方法才落盘；resolvePlayback 等敏感数据不碰磁盘
-  const m = key.split(':', 1)[0];
-  if (CACHE_TTL[m] && !NO_CACHE.has(m)) scheduleDiskFlush();
+  if (diskEligible) scheduleDiskFlush();
 }
 
 /** 后台静默刷新：不 await、失败吞掉，旧值已经先给前端了。 */
@@ -407,7 +432,7 @@ function cacheStats() {
 
 /** 清空缓存（内置更新后或手动刷新用）。 */
 function cacheClear() {
-  cache.clear(); cacheHits = 0; cacheMisses = 0;
+  cache.clear(); cacheBytes = 0; cacheHits = 0; cacheMisses = 0;
   // 同时清磁盘，避免更新后仍命中旧版数据
   try {
     if (fs.existsSync(DISK_CACHE)) fs.unlinkSync(DISK_CACHE);

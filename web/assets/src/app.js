@@ -529,6 +529,39 @@
   /* 首页增强区：Banner（热播榜前 6）+ 真人剧 / 漫剧 / AI短剧 / 系列剧 四条横滑轨道。
      手机端顶部 tab 行隐藏后，系列剧入口走这里的「查看更多」。 */
   let homeFeedTries = 0;   // 首页首屏连续空结果的次数（用于自动重试）
+  // 上次成功画出的首页数据（本机缓存）：刷新时先拿它立刻画出首页，再后台拉最新。
+  // 服务端没注入首屏数据（缓存冷/刚重启）或接口慢时，也不用对着骨架干等。
+  const HOME_CACHE_KEY = 'mr.homeBoot.v1';
+  function loadHomeCache() {
+    try {
+      const v = store.get(HOME_CACHE_KEY, null);
+      if (!v || typeof v !== 'object' || !v.data) return null;
+      if (Date.now() - (Number(v.at) || 0) > 24 * 3600e3) return null;   // 超过 24 小时不用
+      return v.data;
+    } catch (e) { return null; }
+  }
+  function saveHomeCache(data) {
+    try { store.set(HOME_CACHE_KEY, { at: Date.now(), data }); } catch (e) { /* 忽略：配额满不影响使用 */ }
+  }
+  /** 把一份首页数据（rank/real/comic/ai/series）画到页面上，返回画出的卡片总数。 */
+  function paintHome(data, gen) {
+    if (gen !== homeFeedGen) return -1;
+    const d = data || {};
+    const banner = toCards(d.rank && d.rank.items, 'all');
+    renderBanner(homeHero, banner);
+    homeSections.innerHTML = '';
+    let rows = 0;
+    [
+      ['真人剧', 'real', d.real, 'human'],
+      ['漫剧', 'comic', d.comic, 'comic_series_rank'],
+      ['AI短剧', 'ai', d.ai, 'ai_playlet'],
+      ['系列剧', 'series', d.series, 'series_album'],
+    ].forEach(([name, arg, sec, content]) => {
+      const row = renderRow(name, arg, toCards(sec && sec.items, content).slice(0, 10));
+      if (row) { homeSections.appendChild(row); rows += 1; }
+    });
+    return banner.length + rows;
+  }
   function homeFeedEmpty(gen) {
     // 一份数据都没拿到：给出可点的重试，而不是把骨架永远挂在那里
     homeSections.innerHTML = '';
@@ -544,59 +577,70 @@
   }
   async function renderHomeFeed(gen) {
     if (!homeHero || !homeSections) return;
-    // 服务端注入的首屏数据（index.html 里的 window.__BOOT_HOME__）：
-    // 有就直接用，不用等 5 个接口往返——这是首屏最快的一条路。
-    // 用完立即清掉，之后切 tab 回来会正常走接口拉最新数据。
+    // 1) 服务端注入的首屏数据（index.html 里的 window.__BOOT_HOME__）：
+    //    有就直接用，不用等 5 个接口往返——这是首屏最快的一条路。
+    //    用完立即清掉，之后切 tab 回来会正常走接口拉最新数据。
     const boot = window.__BOOT_HOME__;
     window.__BOOT_HOME__ = null;
+    if (boot) {
+      const n = paintHome(boot, gen);
+      if (n < 0) return;   // 期间切走了视图
+      if (n > 0) {
+        dropBootSkeleton();
+        saveHomeCache(boot);
+        homeFeedTries = 0;
+        return;
+      }
+      // 注入的数据是空的（上游返回空）→ 继续走接口再试
+    } else {
+      // 2) 本机缓存：先用上次的首页数据画出来（刷新秒开），再后台拉最新替换
+      const cached = loadHomeCache();
+      if (cached) {
+        const n = paintHome(cached, gen);
+        if (n < 0) return;
+        if (n > 0) dropBootSkeleton();
+      }
+    }
+    // 3) 走接口拉最新数据
     let rank = null, real = null, comic = null, ai = null, series = null;
     try {
-      if (boot) {
-        rank = boot.rank; real = boot.real; comic = boot.comic; ai = boot.ai; series = boot.series;
-      } else {
-        // 三条分区轨道用筛选面板自带的「最高热度」排序（sort=hot_score），
-        // 与分类 tab 默认口径一致，显示的是全类别热度最高的剧。
-        const hotSel = JSON.stringify({ sort: ['hot_score'] });
-        [rank, real, comic, ai, series] = await Promise.all([
-          api('/rank', { board: 'ranklist_hot_play_sc', limit: 6 }, { timeout: 12000 }).catch(() => null),
-          api('/catalog', { channel: 'real', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
-          api('/catalog', { channel: 'comic', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
-          api('/catalog', { channel: 'ai', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
-          api('/rank', { board: 'series_album_hot_sc', content: 'series_album', limit: 10 }, { timeout: 12000 }).catch(() => null),
-        ]);
-      }
+      // 三条分区轨道用筛选面板自带的「最高热度」排序（sort=hot_score），
+      // 与分类 tab 默认口径一致，显示的是全类别热度最高的剧。
+      const hotSel = JSON.stringify({ sort: ['hot_score'] });
+      [rank, real, comic, ai, series] = await Promise.all([
+        api('/rank', { board: 'ranklist_hot_play_sc', limit: 6 }, { timeout: 12000 }).catch(() => null),
+        api('/catalog', { channel: 'real', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
+        api('/catalog', { channel: 'comic', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
+        api('/catalog', { channel: 'ai', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
+        api('/rank', { board: 'series_album_hot_sc', content: 'series_album', limit: 10 }, { timeout: 12000 }).catch(() => null),
+      ]);
     } catch (e) {
       // 单个接口失败已 catch 成 null，只有意外异常才到这里：按「没拿到数据」处理
     }
     if (gen !== homeFeedGen) return;   // 期间切走了视图
-    const banner = toCards(rank && rank.items, 'all');
-    renderBanner(homeHero, banner);
-    homeSections.innerHTML = '';
-    let rows = 0;
-    [
-      ['真人剧', 'real', real, 'human'],
-      ['漫剧', 'comic', comic, 'comic_series_rank'],
-      ['AI短剧', 'ai', ai, 'ai_playlet'],
-      ['系列剧', 'series', series, 'series_album'],
-    ].forEach(([name, arg, data, content]) => {
-      const row = renderRow(name, arg, toCards(data && data.items, content).slice(0, 10));
-      if (row) { homeSections.appendChild(row); rows += 1; }
-    });
+    const fresh = { rank, real, comic, ai, series };
+    const hasFresh = !!(rank || real || comic || ai || series);
+    // 注意：一份数据都没拿到时不要调 paintHome——它会把 Banner/分区清空，
+    // 把刚用本机缓存画好的内容也抹掉。
+    const painted = hasFresh ? paintHome(fresh, gen) : 0;
     // 这次渲染结束，骨架无论如何都退场（之前只在 Banner 有数据时才撤，
     // 榜单为空/接口全失败时骨架会永远挂在页面上，页面看起来像卡死）。
     dropBootSkeleton();
-    if (!banner.length && !rows) {
-      // 服务刚重启（更新后自动重启）/上游抖动时很常见：自动重试两次，再失败才给提示
-      if (homeFeedTries < 2) {
-        homeFeedTries += 1;
-        const wait = 1200 * homeFeedTries;
-        setTimeout(() => { if (gen === homeFeedGen) renderHomeFeed(gen); }, wait);
-      } else {
-        homeFeedTries = 0;
-        homeFeedEmpty(gen);
-      }
+    if (painted > 0) {
+      saveHomeCache(fresh);
+      homeFeedTries = 0;
+      return;
+    }
+    // 这次没拿到任何数据：如果屏上已经有本机缓存画出的内容，就保持不动，不打扰
+    if (homeSections.querySelector('.home-section')) return;
+    // 服务刚重启（更新后自动重启）/上游抖动时很常见：自动重试两次，再失败才给提示
+    if (homeFeedTries < 2) {
+      homeFeedTries += 1;
+      const wait = 1200 * homeFeedTries;
+      setTimeout(() => { if (gen === homeFeedGen) renderHomeFeed(gen); }, wait);
     } else {
       homeFeedTries = 0;
+      homeFeedEmpty(gen);
     }
   }
 
