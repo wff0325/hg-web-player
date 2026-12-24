@@ -1,4 +1,4 @@
 {
-  "version": "v2.6.65",
-  "note": "内存占用治理（512MB 小容器）。线上实测 RSS 330~363MB 时 V8 堆只有 18MB、external 12MB，大头是 openhongguo SDK 的 Go wasm 线性内存：Go 编译的 wasm 内存只能增长、GC 后不会还给系统，解析过大量大 JSON 后一直占着。处理：①SDK 运行时回收：ohg.js 新增 recycleRuntime()，丢弃当前 client + 调 vendor/openhongguo/index.js 新增的 resetRuntime()（丢掉模块级 runtime 引用并清 globalThis.__openhongguo，否则 ESM 模块缓存一直持有模块命名空间、旧 wasm 永远回收不了），下次请求用带 ?g=代数 的 URL 重新 import 一个干净的 wasm 实例；回收后 3 秒/4 秒各触发一次全量 GC（用 v8.setFlagsFromString + vm 拿 gc()，不依赖启动参数）把旧 wasm 连同线性内存还给系统。本地验证：回收 + 自动 GC 后 external 61.5MB→30MB、RSS 105MB→90MB，设备身份走文件不变、调用正常。②内存守卫阈值适配 512MB 容器：runtime.mem_warn_mb 默认 700→320MB，超过就清图片/gzip/ETag 缓存并回收 wasm 运行时（5 分钟冷却）；另每 runtime.sdk_recycle_hours（默认 6 小时）主动回收一次。③SDK 缓存上限默认 24MB→12MB（内存里还存了一份落盘用 JSON 字符串，实际约 2 倍占用）。④/health 新增 sdk_runtime（回收代数/上次回收时间）便于观察。"
+  "version": "v2.6.66",
+  "note": "给 Go wasm SDK 设内存软上限 GOMEMLIMIT。确认过官方仓库的 Node.js 版本（bindings/node，npm 包 openhongguo）就是 Go SDK 编译成 WebAssembly 的 Node 封装，我们用的正是它（0.4.2），没有纯 JS 实现可换。所以继续在 wasm 内存上做文章：vendor/openhongguo/index.js 的 loadRuntime 里给 wasm_exec 的 go.env 传 GOMEMLIMIT（默认 128MiB，可用 OHG_GOMEMLIMIT 覆盖；wasm_exec 默认 env 为空，Go 读不到环境变量，之前没传）。Go 运行时会在接近预算前更积极地 GC，把 wasm 线性内存峰值压下来，不再一路涨到两三百 MB；配合 v2.6.65 的运行时回收（超 320MB 或每 6 小时换新实例 + 强制 GC）双保险。本地验证：默认 128MiB 与 32MiB 下 SDK 调用均正常。"
 }

@@ -47,6 +47,14 @@ function loadRuntime() {
     const require = createRequire(import.meta.url);
     require(join(here, 'dist', 'wasm_exec.js')); // 定义 globalThis.Go
     const go = new globalThis.Go();
+    // 本地补丁：给 Go 运行时传内存软上限（wasm_exec 默认 env 为空，Go 读不到
+    // 环境变量）。Go 的 wasm 线性内存只能增长、不会还给系统，解析大 JSON 后
+    // 会一路涨到两三百 MB；设 GOMEMLIMIT 让 Go GC 在接近预算前就积极回收，
+    // 把峰值压下来。可用 OHG_GOMEMLIMIT 覆盖（如 96MiB / 256MiB）。
+    go.env = Object.assign(go.env || {}, {
+      GOMEMLIMIT: process.env.OHG_GOMEMLIMIT || '128MiB',
+    });
+    if (process.env.OHG_GOGC) go.env.GOGC = process.env.OHG_GOGC;
     const bytes = await readFile(join(here, 'dist', 'openhongguo.wasm'));
     const { instance } = await WebAssembly.instantiate(bytes, go.importObject);
     go.run(instance); // Go 的 main 一直挂起，不会返回
