@@ -421,15 +421,20 @@
       </div>`).join('');
     box.appendChild(bg);
     box.appendChild(el('div', 'hero-scrim'));
-    let copy = null, dots = [], chip = null, title = null, meta = null;
+    let copy = null, dots = [], chip = null, title = null, meta = null, desc = null;
     if (!bgOnly) {
       // 遮罩层 + 文案层（文案随轮播切换，避免每张图重复一份）
+      // 结构对齐参考项目 duanju-web 的 hero：kicker → 标题 → meta → 简介 → 两个按钮
       copy = el('div', 'hero-copy');
       copy.innerHTML = `
         <span class="hero-chip"></span>
         <h2></h2>
         <div class="hero-meta"></div>
-        <button class="hero-play">▶ 立即观看</button>`;
+        <p class="hero-desc"></p>
+        <div class="hero-actions">
+          <button class="hero-play">▶ 立即观看</button>
+          <button class="hero-detail">查看详情</button>
+        </div>`;
       box.appendChild(copy);
       box.insertAdjacentHTML('beforeend',
         `<div class="hero-dots">${cards.map((_, i) => `<i class="${i === 0 ? 'on' : ''}"></i>`).join('')}</div>`);
@@ -437,6 +442,7 @@
       chip = copy.querySelector('.hero-chip');
       title = copy.querySelector('h2');
       meta = copy.querySelector('.hero-meta');
+      desc = copy.querySelector('.hero-desc');
     }
     host.innerHTML = '';
     host.appendChild(box);
@@ -460,6 +466,7 @@
         const parts = [d.eps ? '全 ' + d.eps + ' 集' : '', scoreFull,
           d.rating ? d.rating + ' 分' : ''].filter(Boolean);
         meta.textContent = parts.join(' · ');
+        desc.textContent = d.intro || '';
       }
     };
     go(0);
@@ -513,19 +520,20 @@
     return sec;
   }
 
-  /* 首页增强区：Banner（热播榜前 6）+ 真人剧 / 漫剧 / AI短剧 三条横滑轨道。
-     下方不再追加「今日上新」「书城推荐」这类额外词条轨道。 */
+  /* 首页增强区：Banner（热播榜前 6）+ 真人剧 / 漫剧 / AI短剧 / 系列剧 四条横滑轨道。
+     手机端顶部 tab 行隐藏后，系列剧入口走这里的「查看更多」。 */
   async function renderHomeFeed(gen) {
     if (!homeHero || !homeSections) return;
     try {
       // 三条分区轨道用筛选面板自带的「最高热度」排序（sort=hot_score），
       // 与分类 tab 默认口径一致，显示的是全类别热度最高的剧。
       const hotSel = JSON.stringify({ sort: ['hot_score'] });
-      const [rank, real, comic, ai] = await Promise.all([
+      const [rank, real, comic, ai, series] = await Promise.all([
         api('/rank', { board: 'ranklist_hot_play_sc', limit: 6 }).catch(() => null),
         api('/catalog', { channel: 'real', page: 1, limit: 10, selections: hotSel }).catch(() => null),
         api('/catalog', { channel: 'comic', page: 1, limit: 10, selections: hotSel }).catch(() => null),
         api('/catalog', { channel: 'ai', page: 1, limit: 10, selections: hotSel }).catch(() => null),
+        api('/catalog', { channel: 'series', page: 1, limit: 10, selections: hotSel }).catch(() => null),
       ]);
       if (gen !== homeFeedGen) return;   // 期间切走了视图
       renderBanner(homeHero, toCards(rank && rank.items, 'all'));
@@ -534,6 +542,7 @@
         ['真人剧', 'real', real, 'human'],
         ['漫剧', 'comic', comic, 'comic_series_rank'],
         ['AI短剧', 'ai', ai, 'ai_playlet'],
+        ['系列剧', 'series', series, 'series_album'],
       ].forEach(([name, arg, data, content]) => {
         const row = renderRow(name, arg, toCards(data && data.items, content).slice(0, 10));
         if (row) homeSections.appendChild(row);
@@ -741,6 +750,8 @@
     home.started = true;
     home.view = view; home.page = 0; home.loading = false; home.done = false; home.items = [];
     home.topic = '';
+    // 底部导航选中态跟着视图走（函数声明会提升，这里调用没问题）
+    setTabbarActive(view);
     // 分类 tab 默认就用筛选面板自带的「最高热度」官方排序（sort=hot_score），
     // 而不是自己绕去映射榜单 ID。该选项会在面板里显示选中态。
     home.selections = VIEW_RANK[view] && view !== 'hot' && view !== 'series'
@@ -4652,10 +4663,25 @@
   });
 
   /* ---------------- 事件绑定 ---------------- */
+  /* 底部导航（手机端，≤960px 显示）的选中态：
+     只有 首页(index) / 榜单(hot) / 我的(mine) 有对应项；
+     分类页（real/comic/ai/series）没有底部项，都不亮（同参考项目）。 */
+  function setTabbarActive(view) {
+    const bar = $('tabbar');
+    if (!bar) return;
+    [...bar.children].forEach((b) => {
+      const nav = b.dataset.nav;
+      const on = (nav === 'index' && view === 'index')
+        || (nav === 'hot' && view === 'hot')
+        || (nav === 'mine' && view === 'mine');
+      b.classList.toggle('active', on);
+    });
+  }
   function switchTab(arg) {
     const btn = [...$('tabs').children].find((b) => (b.dataset.arg || '') === arg
       || (arg === 'mine' && b.dataset.view === 'mine'));
     if (btn) [...$('tabs').children].forEach((b) => b.classList.toggle('active', b === btn));
+    setTabbarActive(arg);
     if (arg === 'mine') { home.view = 'mine'; resetHome('mine'); return; }
     resetHome(arg);
   }
@@ -4663,9 +4689,21 @@
     const btn = e.target.closest('.tab');
     if (!btn) return;
     [...$('tabs').children].forEach((b) => b.classList.toggle('active', b === btn));
+    setTabbarActive(btn.dataset.view === 'mine' ? 'mine' : btn.dataset.arg);
     if (btn.dataset.view === 'mine') { home.view = 'mine'; resetHome('mine'); return; }
     resetHome(btn.dataset.arg);
   });
+  if ($('tabbar')) {
+    $('tabbar').addEventListener('click', (e) => {
+      const btn = e.target.closest('.tab-item');
+      if (!btn) return;
+      const nav = btn.dataset.nav;
+      if (nav === 'search') { openSearch(); return; }
+      if (nav === 'index') { switchTab('index'); return; }
+      if (nav === 'hot') { switchTab('hot'); return; }
+      if (nav === 'mine') { switchTab('mine'); return; }
+    });
+  }
 
   $('searchBtn').addEventListener('click', openSearch);
   $('searchBack').addEventListener('click', () => {
