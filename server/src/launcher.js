@@ -98,14 +98,6 @@ async function main(args = process.argv.slice(2)) {
       + '（已写入 server/config/apikeys.json，重启沿用）');
   }
 
-  // 先把 SDK 磁盘缓存读进内存（同步读 + JSON.parse，最多 24MB）：放在监听端口之前，
-  // 避免第一个用户请求才触发，把事件循环卡住几百毫秒。
-  try {
-    require('./service/ohg').preload();
-  } catch (e) {
-    Log.warn('SDK 磁盘缓存预加载失败（忽略）：' + (e && e.message ? e.message : e));
-  }
-
   await server.start(bindHost, apiPort);
 
   // 首页冷启动预热：后台异步拉一遍首屏数据填进 SDK 缓存并落盘。

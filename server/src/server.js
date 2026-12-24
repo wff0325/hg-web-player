@@ -14,93 +14,6 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { monitorEventLoopDelay } = require('perf_hooks');
-
-/* ---------------- 事件循环延迟监控 ----------------
- * Node 是单线程事件循环：任何同步重活（大 JSON.parse、gzipSync、readFileSync）
- * 都会把整个服务的响应一起拖慢。这里用 perf_hooks 的直方图持续采样事件循环
- * 延迟，/health 和 /stats 里直接能看（mean/p95/max，毫秒）。
- * 判断标准：p95 长期 > 50ms 就说明有同步阻塞要查。
- * 注意：Windows 的定时器粒度约 15.6ms，本机测出来的基线会偏高（~30ms）；
- * 生产 Linux 上安静时应该在 1~5ms 以内，以那边为准。 */
-const loopDelay = monitorEventLoopDelay({ resolution: 20 });
-loopDelay.enable();
-/** 直方图是启动以来累计的，启动那几秒（加载 wasm / 解析缓存）的大延迟会一直
- *  拉高均值。每 30 秒结算一次并清零，对外展示「最近 30 秒」的窗口值。 */
-let loopWindow = null;
-function snapshotLoop() {
-  const ns = 1e6;   // 纳秒 -> 毫秒
-  const r = (v) => (Number.isFinite(v) ? Math.round((v / ns) * 100) / 100 : 0);
-  const s = {
-    mean_ms: r(loopDelay.mean),
-    p95_ms: r(loopDelay.percentile(95)),
-    p99_ms: r(loopDelay.percentile(99)),
-    max_ms: r(loopDelay.max),
-  };
-  loopDelay.reset();
-  return s;
-}
-const loopTimer = setInterval(() => { loopWindow = snapshotLoop(); }, 30000);
-if (loopTimer.unref) loopTimer.unref();
-function eventLoopStats() {
-  return loopWindow || snapshotLoop();
-}
-function memStats() {
-  const m = process.memoryUsage();
-  let heapLimit = 0;
-  try { heapLimit = require('v8').getHeapStatistics().heap_size_limit || 0; } catch (e) { /* 忽略 */ }
-  return {
-    rss_mb: Math.round(m.rss / 1048576),
-    heap_used_mb: Math.round(m.heapUsed / 1048576),
-    heap_total_mb: Math.round(m.heapTotal / 1048576),
-    heap_limit_mb: Math.round(heapLimit / 1048576),
-    // 堆占用百分比：接近 100% 会触发频繁 GC 甚至 OOM，是内存监控的核心指标
-    heap_used_pct: heapLimit > 0 ? Math.round((m.heapUsed / heapLimit) * 1000) / 10 : 0,
-    // external/arrayBuffers：Buffer 等堆外内存。视频代理/图片缓存/解密都在这里，
-    // 只看 heapUsed 会漏掉大头。
-    external_mb: Math.round((m.external || 0) / 1048576),
-    array_buffers_mb: Math.round((m.arrayBuffers || 0) / 1048576),
-  };
-}
-
-/** 内存守卫：每分钟看一眼内存，偏高时回收。
- *  - heap_used_pct >= 85% 或 rss >= runtime.mem_warn_mb（默认 320MB，适配 512MB 小容器）：
- *    清理可重建缓存（图片/gzip/ETag）+ 回收 SDK wasm 运行时（Go wasm 线性内存
- *    只增不减，回收后下次请求重新加载，RSS 能掉回百兆内）。
- *  - heap_used_pct >= 95% 或 rss >= 1.3 倍阈值：再清空 SDK 内存+磁盘缓存。
- *  - 另外每 runtime.sdk_recycle_hours（默认 6 小时）主动回收一次 wasm 运行时，
- *    不等内存涨上来。回收有 5 分钟冷却，避免抖动时反复重载。 */
-let memGuardTimer = null;
-let lastRuntimeRecycle = 0;
-function startMemoryGuard() {
-  if (memGuardTimer !== null) return;
-  memGuardTimer = setInterval(() => {
-    try {
-      const m = memStats();
-      const warnMb = Config.num('runtime.mem_warn_mb', 320);
-      const recycleHours = Config.num('runtime.sdk_recycle_hours', 6);
-      const now = Date.now();
-      // 定期回收 wasm 运行时（Go 的线性内存不会还给系统）
-      if (recycleHours > 0 && now - lastRuntimeRecycle >= recycleHours * 3600e3) {
-        if (Ohg.recycleRuntime && Ohg.recycleRuntime('定时')) lastRuntimeRecycle = now;
-      }
-      const high = m.heap_used_pct >= 85 || m.rss_mb >= warnMb;
-      if (!high) return;
-      Log.warn('内存偏高：heap ' + m.heap_used_mb + '/' + m.heap_limit_mb + 'MB ('
-        + m.heap_used_pct + '%) rss ' + m.rss_mb + 'MB external ' + m.external_mb + 'MB，回收缓存与 SDK 运行时');
-      try { imgCache.clear(); } catch (e) { /* 忽略 */ }
-      try { Res.trimCaches(); } catch (e) { /* 忽略 */ }
-      if (now - lastRuntimeRecycle >= 5 * 60e3 && Ohg.recycleRuntime) {
-        if (Ohg.recycleRuntime('RSS ' + m.rss_mb + 'MB')) lastRuntimeRecycle = now;
-      }
-      if (m.heap_used_pct >= 95 || m.rss_mb >= warnMb * 1.3) {
-        try { Ohg.cacheClear(); } catch (e) { /* 忽略 */ }
-        Log.warn('内存持续偏高，已清空 SDK 缓存（下次请求重新拉取）');
-      }
-    } catch (e) { /* 守卫自身异常不影响服务 */ }
-  }, 60000);
-  if (memGuardTimer.unref) memGuardTimer.unref();
-}
 
 const KeyStore = require('./core/keystore');
 const Safeguards = require('./core/safeguards');
@@ -134,9 +47,7 @@ function displayVersion(webDir) {
   } catch (e) { return 'v1.0'; }
 }
 
-/** 前端资源版本：用 app.js + player.js + app.css 的内容哈希生成，改了文件版本号自动变。
- *  player.js 必须计入：app.js 按自身 ?v= 拼 player.js 的 URL，改播放器时
- *  只有版本号跟着变，浏览器才会去拉新播放器而不是继续用缓存里的旧版。
+/** 前端资源版本：用 app.js + app.css 的内容哈希生成，改了文件版本号自动变。
  *  缓存 8 秒，避免高频轮询反复读盘；哈希只取前 12 位，够判断新旧。 */
 let webVersionCache = { at: 0, value: null };
 function webVersion(webDir) {
@@ -144,7 +55,7 @@ function webVersion(webDir) {
   if (webVersionCache.value !== null && now - webVersionCache.at < 8000) return webVersionCache.value;
   const crypto = require('crypto');
   const h = crypto.createHash('sha1');
-  for (const f of ['assets/app.js', 'assets/player.js', 'assets/app.css']) {
+  for (const f of ['assets/app.js', 'assets/app.css']) {
     try {
       h.update(fs.readFileSync(path.join(webDir, f)));
     } catch (e) { h.update(f + ':missing'); }
@@ -152,41 +63,6 @@ function webVersion(webDir) {
   const ver = h.digest('hex').slice(0, 12);
   webVersionCache = { at: now, value: ver };
   return ver;
-}
-
-/** 首屏启动数据：把首页 5 个接口的结果内联进 index.html，客户端拿到 HTML 就能直接
- *  渲染首屏，不用再等 5 个接口往返（借鉴参考项目的预渲染思路）。
- *  缓存热时 2~5ms；冷启动最多等 150ms，等不到就返回 ''（客户端照旧走接口，不拖慢 HTML）。
- *  结果按内容缓存 5 秒，避免每个请求都重复拼一遍。 */
-let bootHeadCache = { at: 0, html: '' };
-let bootInflight = null;
-function escAttr(s) {
-  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
-}
-function bootHeadHtml() {
-  const now = Date.now();
-  if (bootHeadCache.html && now - bootHeadCache.at < 5000) return Promise.resolve(bootHeadCache.html);
-  // 同一时刻多个首屏请求只跑一份 homeBoot，避免重复拼装/重复触发上游
-  if (bootInflight) return bootInflight;
-  bootInflight = (async () => {
-    try {
-      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 150));
-      const data = await Promise.race([OhgData.homeBoot().catch(() => null), timeout]);
-      if (!data) return '';
-      const json = JSON.stringify(data).replace(/</g, '\\u003c');
-      const first = data.rank && data.rank.items && data.rank.items[0];
-      const cover = first && first.cover ? String(first.cover) : '';
-      const pre = cover
-        ? `<link rel="preload" as="image" href="${escAttr(cover)}" fetchpriority="high">`
-        : '';
-      const html = pre + `<script>window.__BOOT_HOME__=${json};</script>`;
-      bootHeadCache = { at: now, html };
-      return html;
-    } catch (e) {
-      return '';
-    }
-  })().finally(() => { bootInflight = null; });
-  return bootInflight;
 }
 
 /** 触发空闲清理的桶数量阈值：HG_RATE_BUCKETS_MAX，默认 4096。 */
@@ -367,14 +243,9 @@ class Server {
         try { Res.fail(req, res, 500, 'internal error'); } catch (e2) { /* headers sent */ }
       });
     });
-    // 长连接：Node 默认 keepAliveTimeout 5s，前面挂 nginx 时容易在复用的
-    // 空闲连接上撞「socket hang up」再重试一次。调到 65s（比 nginx 默认 60s 长）。
-    this.httpServer.keepAliveTimeout = 65000;
-    this.httpServer.headersTimeout = 66000;
     return new Promise((resolve, reject) => {
       this.httpServer.once('error', reject);
       this.scheduleKeyRotation();
-      startMemoryGuard();
       this.httpServer.listen(port, host, () => {
         Log.info('红果短剧 Web API  http://' + host + ':' + port);
         Log.info('前端页面        http://' + host + ':' + port + '/ui');
@@ -456,10 +327,8 @@ class Server {
       // 静态资源优先：前端页面与 JS/CSS 不参与 API 鉴权
       if (method === 'GET' && Res.isStaticPath(pathname)) {
         // rawUrl 带 query：静态资源要按「URL 里有没有内容哈希」决定缓存策略
-        const isIndex = pathname === '/' || pathname === '/ui' || pathname === '/ui/';
-        const extraHead = isIndex ? await bootHeadHtml() : '';
         await Res.serveStatic(req, res, pathname, this.webDir,
-          webVersion(this.webDir), displayVersion(this.webDir), rawUrl, extraHead);
+          webVersion(this.webDir), displayVersion(this.webDir), rawUrl);
         return;
       }
 
@@ -677,11 +546,6 @@ class Server {
       m.sdk_cache = Ohg.cacheStats();
       // PR#25 SDK 取址修复：重签 video_model/v1 的次数（0 失败才算健康）
       m.sdk_v1_patch = Ohg.patchInfo ? Ohg.patchInfo() : null;
-      // 事件循环延迟 / 内存：性能排查用（p95 长期 > 50ms 说明有同步阻塞）
-      m.event_loop = eventLoopStats();
-      m.mem = memStats();
-      try { m.decrypt_pool = require('./service/decrypt-pool').stats(); } catch (e) { /* 忽略 */ }
-      try { m.sdk_runtime = Ohg.runtimeInfo(); } catch (e) { /* 忽略 */ }
       Res.json(req, res, 200, m);
       return;
     }
@@ -1547,9 +1411,6 @@ class Server {
       m.cache_backend = 'memory';
       m.sign_backends = Server.signBackends();
       m.enabled_keys = this.keys.countEnabled();
-      m.event_loop = eventLoopStats();
-      m.mem = memStats();
-      m.sdk_cache = Ohg.cacheStats();
       Res.json(req, res, 200, m);
       return;
     }
@@ -1593,11 +1454,9 @@ class Server {
       }
     }
 
-    // GET 兜底：静态资源 / 404（SPA 回退也会落到 index.html，同样注入首屏数据）
+    // GET 兜底：静态资源 / 404
     if (method === 'GET') {
-      const extraHead = await bootHeadHtml();
-      await Res.serveStatic(req, res, pathname, this.webDir,
-        webVersion(this.webDir), displayVersion(this.webDir), '', extraHead);
+      await Res.serveStatic(req, res, pathname, this.webDir, webVersion(this.webDir), displayVersion(this.webDir));
       return;
     }
     Res.fail(req, res, 404, 'not found');

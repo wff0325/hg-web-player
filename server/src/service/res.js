@@ -103,31 +103,10 @@ const COMPRESSIBLE = new Set([
 ]);
 
 /** gzip 结果缓存：key 是「文件路径 + 修改时间 + 大小」，文件一变自动失效。
- *  静态资源是不变的大块文本，每次请求重压 208KB 的 app.js 纯属浪费 CPU。
- *  压缩走异步 zlib.gzip（libuv 线程池），不再用 gzipSync 堵住事件循环——
- *  index.html 带着注入的 __BOOT_HOME__，内容每几秒就变一次，每次都是新 key，
- *  同步压缩会在这个热点路径上反复卡住其它请求。 */
+ *  静态资源是不变的大块文本，每次请求重压 208KB 的 app.js 纯属浪费 CPU。 */
 const gzCache = new Map();   // key -> Buffer
-const gzInflight = new Map(); // key -> Promise<Buffer|null>（同 key 并发只压一次）
 const GZ_CACHE_MAX = 64;
 const ETAG_CACHE = new Map(); // key -> etag（同一份 stat 算一次就够）
-
-function gzipCached(sig, data) {
-  const hit = gzCache.get(sig);
-  if (hit !== undefined) return Promise.resolve(hit);
-  const pending = gzInflight.get(sig);
-  if (pending !== undefined) return pending;
-  const task = new Promise((resolve) => {
-    zlib.gzip(data, { level: 6 }, (err, buf) => {
-      if (err || !buf) { resolve(null); return; }
-      if (gzCache.size > GZ_CACHE_MAX) gzCache.clear();
-      gzCache.set(sig, buf);
-      resolve(buf);
-    });
-  }).finally(() => { gzInflight.delete(sig); });
-  gzInflight.set(sig, task);
-  return task;
-}
 
 function fileSig(file, st) {
   return file + '|' + st.mtimeMs + '|' + st.size;
@@ -170,12 +149,15 @@ async function sendStaticFile(req, res, file, ext, data, rawUrl, salt) {
   if (COMPRESSIBLE.has(ext)) {
     const ae = String((req.headers && req.headers['accept-encoding']) || '');
     if (/\bgzip\b/.test(ae)) {
-      const gz = await gzipCached(sig, data);
-      if (gz) {
-        body = gz;
-        compressed = true;
-        h['Content-Encoding'] = 'gzip';
+      let gz = gzCache.get(sig);
+      if (gz === undefined) {
+        gz = zlib.gzipSync(data, { level: 6 });
+        if (gzCache.size > GZ_CACHE_MAX) gzCache.clear();
+        gzCache.set(sig, gz);
       }
+      body = gz;
+      compressed = true;
+      h['Content-Encoding'] = 'gzip';
     }
   }
   const etag = '"' + baseTag + (compressed ? '-gz' : '') + '"';
@@ -198,7 +180,7 @@ async function sendStaticFile(req, res, file, ext, data, rawUrl, salt) {
 }
 
 /** 静态文件服务（含 SPA 回退与目录穿越防护）。 */
-async function serveStatic(req, res, pathname, webDir, version, displayVer, rawUrl, extraHead) {
+async function serveStatic(req, res, pathname, webDir, version, displayVer, rawUrl) {
   if (pathname === '/favicon.ico' || pathname === '/favicon.svg') {
     send(req, res, 200, Buffer.from(FAVICON_SVG, 'utf8'),
       headers('image/svg+xml; charset=utf-8', 'max-age=604800'));
@@ -220,35 +202,27 @@ async function serveStatic(req, res, pathname, webDir, version, displayVer, rawU
   // 首页注入真实版本号：把 ?v=2026xxxx 替换成前端资源的内容哈希。
   // 这样 app.js/app.css 一改，URL 就变，浏览器/CDN 缓存自动失效，
   // 不需要用户手动清缓存。传了 version 才替换，兼容其它调用方。
-  // extraHead：服务端注入的首屏数据/首图 preload（见 server.js bootHeadHtml），
-  // 插到 </head> 前。
-  const injectHtml = (buf) => {
-    let s = buf.toString('utf8');
-    if (version !== null && version !== undefined && version !== '') {
-      s = s.replace(/([?&]v=)2026[a-z0-9]+/gi, '$1' + version)
-        .replace(/\{\{APP_VERSION\}\}/g, displayVer || String(version).slice(0, 8));
-    }
-    if (extraHead) s = s.replace('</head>', extraHead + '\n</head>');
+  const injectVersion = (buf) => {
+    if (version === null || version === undefined || version === '') return buf;
+    const s = buf.toString('utf8')
+      .replace(/([?&]v=)2026[a-z0-9]+/gi, '$1' + version)
+      .replace(/\{\{APP_VERSION\}\}/g, displayVer || String(version).slice(0, 8));
     return Buffer.from(s, 'utf8');
   };
-  // ETag 必须跟着注入内容变：注入的 __BOOT_HOME__ 每次数据不同，
-  // 若 ETag 只按文件版本号算，浏览器会拿旧 ETag 命中 304、一直用旧数据。
-  const htmlSalt = (version || '') + (extraHead
-    ? '|' + crypto.createHash('sha1').update(extraHead).digest('base64').slice(0, 12) : '');
   try {
     let data = await fsp.readFile(file);
     const ext = extOf(path.basename(file));
-    if (ext === '.html') data = injectHtml(data);
+    if (ext === '.html') data = injectVersion(data);
     await sendStaticFile(req, res, file, ext, data, rawUrl || rel,
-      ext === '.html' ? htmlSalt : '');
+      ext === '.html' ? version : '');
   } catch (e) {
     // SPA 回退：无扩展名的路径一律回落到 index.html
     if (extOf(path.basename(file)) === '') {
       try {
         const idx = path.join(root, 'index.html');
         let data = await fsp.readFile(idx);
-        data = injectHtml(data);
-        await sendStaticFile(req, res, idx, '.html', data, rawUrl || rel, htmlSalt);
+        data = injectVersion(data);
+        await sendStaticFile(req, res, idx, '.html', data, rawUrl || rel, version);
         return;
       } catch (e2) {
         // 落到 404
@@ -359,28 +333,15 @@ async function streamFile(req, res, file, vid, filename) {
 /** 把文件 [start, end] 字节区间写入响应流。 */
 function pipeRange(res, file, start, end) {
   const rs = fs.createReadStream(file, { start, end });
-  const kill = () => { try { rs.destroy(); } catch (e) { /* ignore */ } };
   rs.on('error', () => {
-    kill();
     try { res.destroy(); } catch (e) { /* ignore */ }
   });
-  // 客户端提前断开（拖动进度条、切集、关页面）时必须销毁读流释放文件句柄：
-  // pipe 遇到目标关闭只会 unpipe，读流停在 paused 状态仍占着 fd 直到 GC。
-  res.on('close', kill);
   rs.pipe(res);
-}
-
-/** 内存吃紧时释放可重建的缓存（图片/压缩/ETag 缓存会自己重新生成）。 */
-function trimCaches() {
-  const n = gzCache.size;
-  gzCache.clear();
-  ETAG_CACHE.clear();
-  return n;
 }
 
 module.exports = {
   send, json, headers, fail,
-  isStaticPath, serveStatic, streamFile, trimCaches,
+  isStaticPath, serveStatic, streamFile,
   // 以下为内部工具，导出便于自检/复用
   MIME, FAVICON_SVG, extOf, normalizePosix,
 };

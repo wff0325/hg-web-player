@@ -47,14 +47,6 @@ function loadRuntime() {
     const require = createRequire(import.meta.url);
     require(join(here, 'dist', 'wasm_exec.js')); // 定义 globalThis.Go
     const go = new globalThis.Go();
-    // 本地补丁：给 Go 运行时传内存软上限（wasm_exec 默认 env 为空，Go 读不到
-    // 环境变量）。Go 的 wasm 线性内存只能增长、不会还给系统，解析大 JSON 后
-    // 会一路涨到两三百 MB；设 GOMEMLIMIT 让 Go GC 在接近预算前就积极回收，
-    // 把峰值压下来。可用 OHG_GOMEMLIMIT 覆盖（如 96MiB / 256MiB）。
-    go.env = Object.assign(go.env || {}, {
-      GOMEMLIMIT: process.env.OHG_GOMEMLIMIT || '128MiB',
-    });
-    if (process.env.OHG_GOGC) go.env.GOGC = process.env.OHG_GOGC;
     const bytes = await readFile(join(here, 'dist', 'openhongguo.wasm'));
     const { instance } = await WebAssembly.instantiate(bytes, go.importObject);
     go.run(instance); // Go 的 main 一直挂起，不会返回
@@ -64,21 +56,6 @@ function loadRuntime() {
     return globalThis.__openhongguo;
   })();
   return runtime;
-}
-
-/**
- * 回收 Go wasm 运行时（本地补丁，配合服务端内存回收使用）。
- *
- * Go 编译的 wasm 线性内存只能增长、GC 后也不会还给系统，长时间运行后进程
- * RSS 会涨到几百 MB。这里丢掉模块级 runtime 引用并清掉 Go 挂到 globalThis
- * 上的导出对象，让旧 wasm 实例无根可循被 V8 GC 回收；下次 createClient 时
- * loadRuntime() 会重新实例化一个干净的 wasm。
- * 注意：ESM 模块缓存会一直持有模块命名空间，所以只在调用方换 URL 是不够的，
- * 必须由模块自己把 runtime 置空。
- */
-export function resetRuntime() {
-  runtime = undefined;
-  try { delete globalThis.__openhongguo; } catch (e) { /* 忽略 */ }
 }
 
 /** defaultProfilePath 与 CLI 共用设备档案：<用户配置目录>/openhongguo/anonymous.json。 */

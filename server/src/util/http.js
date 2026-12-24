@@ -283,18 +283,10 @@ function fetchRangeToFile(url, destPath, start, end, opts, redirectsLeft) {
       }
       let bytes = 0;
       const ws = fs.createWriteStream(destPath, { flags: 'r+', start });
-      let done = false;
-      const finishOnce = (fn, arg) => { if (!done) { done = true; fn(arg); } };
       res.on('data', (c) => { bytes += c.length; });
-      // 源断流/提前结束也要销毁写流，否则 fd 泄漏（Windows 上还会让后续 unlink 报 EBUSY）
-      res.on('error', (e) => { try { ws.destroy(); } catch (ig) { /* 忽略 */ } finishOnce(reject, e); });
-      res.on('close', () => {
-        if (res.complete) return;
-        try { ws.destroy(); } catch (ig) { /* 忽略 */ }
-        finishOnce(reject, new Error('分块下载响应提前结束'));
-      });
-      ws.on('error', (e) => finishOnce(reject, e));
-      ws.on('finish', () => finishOnce(resolve, bytes));
+      res.on('error', reject);
+      ws.on('error', reject);
+      ws.on('finish', () => resolve(bytes));
       res.pipe(ws);
     });
     req.on('timeout', () => { req.destroy(new Error('分块下载超时')); });
