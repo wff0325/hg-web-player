@@ -566,6 +566,10 @@
     rankBar.onclick = (e) => {
       const btn = e.target.closest('.rank-chip');
       if (!btn || !btn.dataset.board) return;
+      if (btn.dataset.board === rankUI.board) return;
+      // 点击立刻切选中态，不等接口返回——否则点了没反应，要等数据回来才跳。
+      rankBar.querySelectorAll('.rank-chip').forEach((b) =>
+        b.classList.toggle('on', b === btn));
       reloadRank(btn.dataset.board);
     };
   }
