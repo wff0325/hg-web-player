@@ -63,23 +63,37 @@ function memStats() {
   };
 }
 
-/** 内存守卫：每分钟看一眼堆占用，偏高时先丢可重建缓存，极高时再丢 SDK 缓存。
- *  阈值参考：heap_used_pct >= 85% 清理图片/压缩/ETag 缓存；>= 95% 再清 SDK 内存缓存
- *  （下次请求会重新拉上游，代价大，所以只作最后手段）。 */
+/** 内存守卫：每分钟看一眼内存，偏高时回收。
+ *  - heap_used_pct >= 85% 或 rss >= runtime.mem_warn_mb（默认 320MB，适配 512MB 小容器）：
+ *    清理可重建缓存（图片/gzip/ETag）+ 回收 SDK wasm 运行时（Go wasm 线性内存
+ *    只增不减，回收后下次请求重新加载，RSS 能掉回百兆内）。
+ *  - heap_used_pct >= 95% 或 rss >= 1.3 倍阈值：再清空 SDK 内存+磁盘缓存。
+ *  - 另外每 runtime.sdk_recycle_hours（默认 6 小时）主动回收一次 wasm 运行时，
+ *    不等内存涨上来。回收有 5 分钟冷却，避免抖动时反复重载。 */
 let memGuardTimer = null;
+let lastRuntimeRecycle = 0;
 function startMemoryGuard() {
   if (memGuardTimer !== null) return;
   memGuardTimer = setInterval(() => {
     try {
       const m = memStats();
-      const warnMb = Config.num('runtime.mem_warn_mb', 700);
-      // 两个信号：堆占 V8 上限的比例，以及 RSS 绝对值（Buffer 等堆外内存不算在 heap 里）
-      if (m.heap_used_pct < 85 && m.rss_mb < warnMb) return;
+      const warnMb = Config.num('runtime.mem_warn_mb', 320);
+      const recycleHours = Config.num('runtime.sdk_recycle_hours', 6);
+      const now = Date.now();
+      // 定期回收 wasm 运行时（Go 的线性内存不会还给系统）
+      if (recycleHours > 0 && now - lastRuntimeRecycle >= recycleHours * 3600e3) {
+        if (Ohg.recycleRuntime && Ohg.recycleRuntime('定时')) lastRuntimeRecycle = now;
+      }
+      const high = m.heap_used_pct >= 85 || m.rss_mb >= warnMb;
+      if (!high) return;
       Log.warn('内存偏高：heap ' + m.heap_used_mb + '/' + m.heap_limit_mb + 'MB ('
-        + m.heap_used_pct + '%) rss ' + m.rss_mb + 'MB external ' + m.external_mb + 'MB，清理可重建缓存');
+        + m.heap_used_pct + '%) rss ' + m.rss_mb + 'MB external ' + m.external_mb + 'MB，回收缓存与 SDK 运行时');
       try { imgCache.clear(); } catch (e) { /* 忽略 */ }
       try { Res.trimCaches(); } catch (e) { /* 忽略 */ }
-      if (m.heap_used_pct >= 95 || m.rss_mb >= warnMb * 2) {
+      if (now - lastRuntimeRecycle >= 5 * 60e3 && Ohg.recycleRuntime) {
+        if (Ohg.recycleRuntime('RSS ' + m.rss_mb + 'MB')) lastRuntimeRecycle = now;
+      }
+      if (m.heap_used_pct >= 95 || m.rss_mb >= warnMb * 1.3) {
         try { Ohg.cacheClear(); } catch (e) { /* 忽略 */ }
         Log.warn('内存持续偏高，已清空 SDK 缓存（下次请求重新拉取）');
       }
@@ -667,6 +681,7 @@ class Server {
       m.event_loop = eventLoopStats();
       m.mem = memStats();
       try { m.decrypt_pool = require('./service/decrypt-pool').stats(); } catch (e) { /* 忽略 */ }
+      try { m.sdk_runtime = Ohg.runtimeInfo(); } catch (e) { /* 忽略 */ }
       Res.json(req, res, 200, m);
       return;
     }

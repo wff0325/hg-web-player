@@ -94,11 +94,65 @@ function patchedTransport(base) {
 /** SDK 取址修复统计（供 /health 或诊断）。 */
 function patchInfo() { return Object.assign({}, patchStats); }
 
+/** 运行时代数：recycleRuntime 时 +1，import 的 URL 带上它绕过 ESM 模块缓存，
+ *  让旧 wasm 实例整体变成垃圾被回收。 */
+let sdkGen = 0;
+let lastRecycleAt = 0;
+
+/** 主动触发一次 V8 全量 GC（回收 wasm 内存用）。
+ *  Node 默认没开 --expose-gc，但可以用 v8.setFlagsFromString + vm 拿到 gc()。
+ *  拿不到就静默放弃，交给 V8 自己回收。 */
+let forceGcFn = null;
+function forceGc() {
+  try {
+    if (forceGcFn === null) {
+      const v8 = require('v8');
+      const vm = require('vm');
+      v8.setFlagsFromString('--expose_gc');
+      forceGcFn = vm.runInNewContext('gc') || false;
+    }
+    if (typeof forceGcFn === 'function') forceGcFn();
+  } catch (e) { /* 忽略 */ }
+}
+
+/**
+ * 回收 SDK 运行时（wasm 内存只增不减的唯一解法）。
+ *
+ * 为什么需要：SDK 是 Go 编译的 wasm，线性内存只能增长、Go GC 之后也不会
+ * 还给系统。服务跑久了、解析过大量大 JSON（批量详情/榜单）后，进程 RSS 会
+ * 涨到两三百 MB 且永不回落（实测线上 RSS 330MB 时 V8 堆才 18MB，大头全是
+ * wasm 内存）。这里丢弃当前 client 与 wasm 实例，下次调用重新 import 一个新
+ * 实例（URL 加 ?g=代数），旧实例无引用后被 GC 释放。
+ * 设备档案走文件（ohg-anonymous.json），新实例读到同一身份，不需要重新注册。
+ * 正在飞的调用各自持有旧 client 引用，会自然跑完，不受影响。
+ * @returns {boolean} 是否真的执行了回收（没有 client 时返回 false）
+ */
+function recycleRuntime(reason) {
+  if (!clientPromise) return false;
+  const old = sdkModule;
+  clientPromise = null;
+  sdkModule = null;
+  sdkGen += 1;
+  lastRecycleAt = Date.now();
+  Log.info('SDK 运行时回收' + (reason ? '（' + reason + '）' : '') + '：下次请求重新加载 wasm');
+  // 关键：让旧模块自己丢掉 runtime 引用（ESM 模块缓存一直持有模块命名空间，
+  // 只换 import 的 URL 旧 wasm 实例还是被模块里的 runtime 变量引着，回收不了）
+  try { if (old && typeof old.resetRuntime === 'function') old.resetRuntime(); } catch (e) { /* 忽略 */ }
+  // 等正在飞的旧调用跑完，再主动 GC 两次把旧 wasm 实例连同线性内存还给系统
+  const t1 = setTimeout(() => {
+    forceGc();
+    const t2 = setTimeout(forceGc, 1000);
+    if (t2.unref) t2.unref();
+  }, 3000);
+  if (t1.unref) t1.unref();
+  return true;
+}
+
 /** 懒加载 SDK：首次调用时加载 wasm 并创建 client，之后复用。 */
 async function getClient() {
   if (!clientPromise) {
     clientPromise = (async () => {
-      const sdk = await import('file://' + ENTRY);
+      const sdk = await import('file://' + ENTRY + '?g=' + sdkGen);
       sdkModule = sdk;
       fs.mkdirSync(path.dirname(PROFILE), { recursive: true });
       const client = await sdk.createClient({
@@ -201,8 +255,10 @@ let cacheMisses = 0;
  */
 const CACHE_MAX_ENTRIES = 500;
 function cacheMaxBytes() {
-  const mb = Number(Config.num('runtime.sdk_cache_max_mb', 24));
-  return (Number.isFinite(mb) && mb > 0 ? mb : 24) * 1048576;
+  // 默认 12MB（原来 24MB）：内存里除了缓存值本身还存了一份落盘用的 JSON 字符串，
+  // 实际占用约 2 倍；512MB 的小容器上要留出余量给 wasm 运行时。
+  const mb = Number(Config.num('runtime.sdk_cache_max_mb', 12));
+  return (Number.isFinite(mb) && mb > 0 ? mb : 12) * 1048576;
 }
 /** 估算一条缓存值占用的字节数（JSON 序列化长度，够用且稳定）。 */
 function approxSize(v) {
@@ -430,6 +486,14 @@ function cacheStats() {
       ? Math.round(cacheHits * 100 / (cacheHits + cacheMisses)) + '%' : '0%' };
 }
 
+/** wasm 运行时回收状态（/health 监控用）。 */
+function runtimeInfo() {
+  return {
+    gen: sdkGen,
+    last_recycle_s: lastRecycleAt ? Math.round((Date.now() - lastRecycleAt) / 1000) : null,
+  };
+}
+
 /** 清空缓存（内置更新后或手动刷新用）。 */
 function cacheClear() {
   cache.clear(); cacheBytes = 0; cacheHits = 0; cacheMisses = 0;
@@ -488,6 +552,8 @@ module.exports = Object.assign({}, api, {
   cacheStats,
   cacheClear,
   patchInfo,
+  recycleRuntime,
+  runtimeInfo,
   // 启动时先把磁盘缓存读进内存：否则第一次请求才同步读+parse 整包（最多 24MB），
   // 那一瞬间事件循环被堵住，首屏反而更慢。
   preload: diskLoad,

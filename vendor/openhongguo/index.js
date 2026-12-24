@@ -58,6 +58,21 @@ function loadRuntime() {
   return runtime;
 }
 
+/**
+ * 回收 Go wasm 运行时（本地补丁，配合服务端内存回收使用）。
+ *
+ * Go 编译的 wasm 线性内存只能增长、GC 后也不会还给系统，长时间运行后进程
+ * RSS 会涨到几百 MB。这里丢掉模块级 runtime 引用并清掉 Go 挂到 globalThis
+ * 上的导出对象，让旧 wasm 实例无根可循被 V8 GC 回收；下次 createClient 时
+ * loadRuntime() 会重新实例化一个干净的 wasm。
+ * 注意：ESM 模块缓存会一直持有模块命名空间，所以只在调用方换 URL 是不够的，
+ * 必须由模块自己把 runtime 置空。
+ */
+export function resetRuntime() {
+  runtime = undefined;
+  try { delete globalThis.__openhongguo; } catch (e) { /* 忽略 */ }
+}
+
 /** defaultProfilePath 与 CLI 共用设备档案：<用户配置目录>/openhongguo/anonymous.json。 */
 export function defaultProfilePath() {
   if (process.env.OHG_CONFIG_DIR) return join(process.env.OHG_CONFIG_DIR, 'anonymous.json');
