@@ -103,10 +103,31 @@ const COMPRESSIBLE = new Set([
 ]);
 
 /** gzip 结果缓存：key 是「文件路径 + 修改时间 + 大小」，文件一变自动失效。
- *  静态资源是不变的大块文本，每次请求重压 208KB 的 app.js 纯属浪费 CPU。 */
+ *  静态资源是不变的大块文本，每次请求重压 208KB 的 app.js 纯属浪费 CPU。
+ *  压缩走异步 zlib.gzip（libuv 线程池），不再用 gzipSync 堵住事件循环——
+ *  index.html 带着注入的 __BOOT_HOME__，内容每几秒就变一次，每次都是新 key，
+ *  同步压缩会在这个热点路径上反复卡住其它请求。 */
 const gzCache = new Map();   // key -> Buffer
+const gzInflight = new Map(); // key -> Promise<Buffer|null>（同 key 并发只压一次）
 const GZ_CACHE_MAX = 64;
 const ETAG_CACHE = new Map(); // key -> etag（同一份 stat 算一次就够）
+
+function gzipCached(sig, data) {
+  const hit = gzCache.get(sig);
+  if (hit !== undefined) return Promise.resolve(hit);
+  const pending = gzInflight.get(sig);
+  if (pending !== undefined) return pending;
+  const task = new Promise((resolve) => {
+    zlib.gzip(data, { level: 6 }, (err, buf) => {
+      if (err || !buf) { resolve(null); return; }
+      if (gzCache.size > GZ_CACHE_MAX) gzCache.clear();
+      gzCache.set(sig, buf);
+      resolve(buf);
+    });
+  }).finally(() => { gzInflight.delete(sig); });
+  gzInflight.set(sig, task);
+  return task;
+}
 
 function fileSig(file, st) {
   return file + '|' + st.mtimeMs + '|' + st.size;
@@ -149,15 +170,12 @@ async function sendStaticFile(req, res, file, ext, data, rawUrl, salt) {
   if (COMPRESSIBLE.has(ext)) {
     const ae = String((req.headers && req.headers['accept-encoding']) || '');
     if (/\bgzip\b/.test(ae)) {
-      let gz = gzCache.get(sig);
-      if (gz === undefined) {
-        gz = zlib.gzipSync(data, { level: 6 });
-        if (gzCache.size > GZ_CACHE_MAX) gzCache.clear();
-        gzCache.set(sig, gz);
+      const gz = await gzipCached(sig, data);
+      if (gz) {
+        body = gz;
+        compressed = true;
+        h['Content-Encoding'] = 'gzip';
       }
-      body = gz;
-      compressed = true;
-      h['Content-Encoding'] = 'gzip';
     }
   }
   const etag = '"' + baseTag + (compressed ? '-gz' : '') + '"';

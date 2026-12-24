@@ -246,7 +246,9 @@ function diskLoad() {
       if (!row || typeof row.k !== 'string' || !row.v) continue;
       if (typeof row.t !== 'number' || now - row.t >= ttl) continue; // 磁盘过期
       // 恢复进内存时把 at 记为 now，让内存 TTL 重新计时；磁盘 TTL 已在上行把关。
-      const sz = approxSize(row.v);
+      // 体积优先用落盘时记下的 s：缓存文件上限 24MB，重新 JSON.stringify 一遍
+      // 每条都要遍历对象，启动时整包恢复会白等好几百毫秒（同步阻塞事件循环）。
+      const sz = (typeof row.s === 'number' && row.s > 0) ? row.s : approxSize(row.v);
       cache.set(row.k, { at: now, value: row.v, size: sz });
       cacheBytes += sz;
       diskEntries++;
@@ -447,6 +449,9 @@ module.exports = Object.assign({}, api, {
   cacheStats,
   cacheClear,
   patchInfo,
+  // 启动时先把磁盘缓存读进内存：否则第一次请求才同步读+parse 整包（最多 24MB），
+  // 那一瞬间事件循环被堵住，首屏反而更慢。
+  preload: diskLoad,
   profilePath: PROFILE,
   methods: METHODS.concat(GENERATORS),
 });

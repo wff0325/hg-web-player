@@ -14,6 +14,45 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { monitorEventLoopDelay } = require('perf_hooks');
+
+/* ---------------- 事件循环延迟监控 ----------------
+ * Node 是单线程事件循环：任何同步重活（大 JSON.parse、gzipSync、readFileSync）
+ * 都会把整个服务的响应一起拖慢。这里用 perf_hooks 的直方图持续采样事件循环
+ * 延迟，/health 和 /stats 里直接能看（mean/p95/max，毫秒）。
+ * 判断标准：p95 长期 > 50ms 就说明有同步阻塞要查。
+ * 注意：Windows 的定时器粒度约 15.6ms，本机测出来的基线会偏高（~30ms）；
+ * 生产 Linux 上安静时应该在 1~5ms 以内，以那边为准。 */
+const loopDelay = monitorEventLoopDelay({ resolution: 20 });
+loopDelay.enable();
+/** 直方图是启动以来累计的，启动那几秒（加载 wasm / 解析缓存）的大延迟会一直
+ *  拉高均值。每 30 秒结算一次并清零，对外展示「最近 30 秒」的窗口值。 */
+let loopWindow = null;
+function snapshotLoop() {
+  const ns = 1e6;   // 纳秒 -> 毫秒
+  const r = (v) => (Number.isFinite(v) ? Math.round((v / ns) * 100) / 100 : 0);
+  const s = {
+    mean_ms: r(loopDelay.mean),
+    p95_ms: r(loopDelay.percentile(95)),
+    p99_ms: r(loopDelay.percentile(99)),
+    max_ms: r(loopDelay.max),
+  };
+  loopDelay.reset();
+  return s;
+}
+const loopTimer = setInterval(() => { loopWindow = snapshotLoop(); }, 30000);
+if (loopTimer.unref) loopTimer.unref();
+function eventLoopStats() {
+  return loopWindow || snapshotLoop();
+}
+function memStats() {
+  const m = process.memoryUsage();
+  return {
+    rss_mb: Math.round(m.rss / 1048576),
+    heap_used_mb: Math.round(m.heapUsed / 1048576),
+    heap_total_mb: Math.round(m.heapTotal / 1048576),
+  };
+}
 
 const KeyStore = require('./core/keystore');
 const Safeguards = require('./core/safeguards');
@@ -47,7 +86,9 @@ function displayVersion(webDir) {
   } catch (e) { return 'v1.0'; }
 }
 
-/** 前端资源版本：用 app.js + app.css 的内容哈希生成，改了文件版本号自动变。
+/** 前端资源版本：用 app.js + player.js + app.css 的内容哈希生成，改了文件版本号自动变。
+ *  player.js 必须计入：app.js 按自身 ?v= 拼 player.js 的 URL，改播放器时
+ *  只有版本号跟着变，浏览器才会去拉新播放器而不是继续用缓存里的旧版。
  *  缓存 8 秒，避免高频轮询反复读盘；哈希只取前 12 位，够判断新旧。 */
 let webVersionCache = { at: 0, value: null };
 function webVersion(webDir) {
@@ -55,7 +96,7 @@ function webVersion(webDir) {
   if (webVersionCache.value !== null && now - webVersionCache.at < 8000) return webVersionCache.value;
   const crypto = require('crypto');
   const h = crypto.createHash('sha1');
-  for (const f of ['assets/app.js', 'assets/app.css']) {
+  for (const f of ['assets/app.js', 'assets/player.js', 'assets/app.css']) {
     try {
       h.update(fs.readFileSync(path.join(webDir, f)));
     } catch (e) { h.update(f + ':missing'); }
@@ -278,6 +319,10 @@ class Server {
         try { Res.fail(req, res, 500, 'internal error'); } catch (e2) { /* headers sent */ }
       });
     });
+    // 长连接：Node 默认 keepAliveTimeout 5s，前面挂 nginx 时容易在复用的
+    // 空闲连接上撞「socket hang up」再重试一次。调到 65s（比 nginx 默认 60s 长）。
+    this.httpServer.keepAliveTimeout = 65000;
+    this.httpServer.headersTimeout = 66000;
     return new Promise((resolve, reject) => {
       this.httpServer.once('error', reject);
       this.scheduleKeyRotation();
@@ -583,6 +628,9 @@ class Server {
       m.sdk_cache = Ohg.cacheStats();
       // PR#25 SDK 取址修复：重签 video_model/v1 的次数（0 失败才算健康）
       m.sdk_v1_patch = Ohg.patchInfo ? Ohg.patchInfo() : null;
+      // 事件循环延迟 / 内存：性能排查用（p95 长期 > 50ms 说明有同步阻塞）
+      m.event_loop = eventLoopStats();
+      m.mem = memStats();
       Res.json(req, res, 200, m);
       return;
     }
@@ -1448,6 +1496,9 @@ class Server {
       m.cache_backend = 'memory';
       m.sign_backends = Server.signBackends();
       m.enabled_keys = this.keys.countEnabled();
+      m.event_loop = eventLoopStats();
+      m.mem = memStats();
+      m.sdk_cache = Ohg.cacheStats();
       Res.json(req, res, 200, m);
       return;
     }
