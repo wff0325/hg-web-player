@@ -631,6 +631,7 @@ class Server {
       // 事件循环延迟 / 内存：性能排查用（p95 长期 > 50ms 说明有同步阻塞）
       m.event_loop = eventLoopStats();
       m.mem = memStats();
+      try { m.decrypt_pool = require('./service/decrypt-pool').stats(); } catch (e) { /* 忽略 */ }
       Res.json(req, res, 200, m);
       return;
     }

@@ -18,6 +18,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
+const { isMainThread } = require('worker_threads');
 
 const Mp4 = require('../core/mp4');
 const Spade = require('../core/spade');
@@ -393,6 +394,27 @@ function streamCopy(src, dst) {
  * @returns {Promise<DecryptOut>}
  */
 async function offlineDecrypt(spadeAB64, ctPath, outPath, directKey) {
+  // 主线程：整集解密（逐样本 AES-CTR + 同步随机读写）是 CPU 密集 + 同步 IO，
+  // 直接跑会把事件循环堵住几百毫秒到几秒（期间首页/图片/其它请求全排队），
+  // 所以交给 worker_threads 池执行；工作线程里（isMainThread=false）直接跑本实现。
+  // HG_DECRYPT_WORKER=0 可强制主线程执行（对照排查用）。
+  if (!isMainThread || process.env.HG_DECRYPT_WORKER === '0') {
+    return offlineDecryptInline(spadeAB64, ctPath, outPath, directKey);
+  }
+  try {
+    const Pool = require('./decrypt-pool');
+    const r = await Pool.run('decrypt', { spadeA: spadeAB64, ctPath, outPath, directKey });
+    return new DecryptOut(r.path, r.key, r.tracks, r.size);
+  } catch (e) {
+    // 业务错误（密钥不匹配等）原样抛出；只有线程本身不可用才回退主线程重跑
+    if (e && e.fromWorker) throw e;
+    Log.warn('解密线程不可用，回退主线程执行：' + (e && e.message ? e.message : e));
+    return offlineDecryptInline(spadeAB64, ctPath, outPath, directKey);
+  }
+}
+
+/** offlineDecrypt 的同步实现本体（在工作线程里执行）。 */
+async function offlineDecryptInline(spadeAB64, ctPath, outPath, directKey) {
   // 两条取 key 路径：
   //  - 旧 App 协议：spadeA(base64) -> Spade 离线解包
   //  - openhongguo SDK：resolvePlayback 直接给出 32 位 hex 的 contentKey.key
@@ -564,6 +586,21 @@ function deleteQuietly(f) {
  * 本函数是内部实现：等 ffmpeg 时不阻塞事件循环，故为 async（Java 版阻塞等待）。
  */
 async function toPlayable(rawPath) {
+  // 纯 JS 减壳是同步拷贝整个 mdat（几十~几百 MB），同样挪到工作线程执行
+  if (!isMainThread || process.env.HG_DECRYPT_WORKER === '0') return toPlayableInline(rawPath);
+  try {
+    const Pool = require('./decrypt-pool');
+    const r = await Pool.run('playable', { rawPath });
+    return r === null || r === undefined ? null : String(r);
+  } catch (e) {
+    if (e && e.fromWorker) return null;   // 与 toPlayableInline 内部异常返回 null 的约定一致
+    Log.warn('减壳线程不可用，回退主线程执行：' + (e && e.message ? e.message : e));
+    return toPlayableInline(rawPath);
+  }
+}
+
+/** toPlayable 的实现本体（在工作线程里执行）。 */
+async function toPlayableInline(rawPath) {
   const name = path.basename(rawPath);
   const dir = path.dirname(rawPath);
   // 对齐 Node 的 path.parse().name：先剥掉最后一段扩展名，再剥 .raw 段。
@@ -1282,6 +1319,9 @@ module.exports = {
   pickSdkStream,
   download,
   offlineDecrypt,
+  // 工作线程（decrypt-worker.js）直接调用的实现本体
+  offlineDecryptInline,
+  toPlayableInline,
   cachePaths,
   cachedPath,
   ensureDecrypted,
