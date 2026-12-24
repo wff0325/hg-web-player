@@ -10,8 +10,103 @@
  */
 const Ohg = require('./ohg');
 const Log = require('../util/log');
+const fs = require('fs');
+const path = require('path');
 // 官网 SSR：App 的 video_detail 里没有评分，评分只在官网 seriesSocialInfo。
 const Ssr = require('./ssr');
+
+/* ---------------- 评分补齐（官网 SSR） ----------------
+ * SDK 的 tags/详情行里只有一部分剧带「X.X分」；像「谁让这个文盲修仙的第八季」
+ * 这种没有评分的，只能从官网 SSR 详情页的 seriesSocialInfo.rating 取（Ssr.score）。
+ * 一次请求要 1~2s，不能让它拖住列表：命中落盘缓存就直接填，没命中丢后台队列去拉，
+ * 拉回来写缓存，下一次请求就带上了。 */
+const RATING_FILE = path.join(__dirname, '..', '..', 'config', 'ohg-ratings.json');
+const RATING_TTL = 24 * 3600e3;
+let ratingMap = null;
+let ratingSaveTimer = null;
+const ratingQueue = [];
+const ratingInflight = new Set();
+let ratingActive = 0;
+let ratingPumpTimer = null;
+let ratingNextAt = 0;
+// 并发 2、每次间隔 250ms：官网 SSR 详情页单次要 1~2s、几百 KB，
+// 一屏列表就能排进几十个待补评分；并发太高会把出站链路占满、拖慢 SDK 请求。
+const RATING_CONCURRENCY = 2;
+const RATING_GAP_MS = 250;
+
+function ratingLoad() {
+  if (ratingMap) return ratingMap;
+  ratingMap = new Map();
+  try {
+    const raw = JSON.parse(fs.readFileSync(RATING_FILE, 'utf8'));
+    const now = Date.now();
+    Object.keys(raw || {}).forEach((k) => {
+      const v = raw[k];
+      if (v && typeof v.s === 'string' && now - (v.t || 0) < RATING_TTL) {
+        ratingMap.set(k, { score: v.s, at: v.t || now });
+      }
+    });
+  } catch (e) { /* 没有缓存文件 / 解析失败：当作空表 */ }
+  return ratingMap;
+}
+
+function ratingSave() {
+  if (ratingSaveTimer) return;
+  ratingSaveTimer = setTimeout(() => {
+    ratingSaveTimer = null;
+    try {
+      const out = {};
+      ratingMap.forEach((v, k) => { out[k] = { s: v.score, t: v.at }; });
+      fs.mkdirSync(path.dirname(RATING_FILE), { recursive: true });
+      fs.writeFileSync(RATING_FILE, JSON.stringify(out));
+    } catch (e) { /* 落盘失败不影响功能 */ }
+  }, 1000);
+  if (ratingSaveTimer.unref) ratingSaveTimer.unref();
+}
+
+function ratingPump() {
+  while (ratingActive < RATING_CONCURRENCY && ratingQueue.length) {
+    const now = Date.now();
+    if (now < ratingNextAt) {
+      if (ratingPumpTimer === null) {
+        ratingPumpTimer = setTimeout(() => { ratingPumpTimer = null; ratingPump(); }, ratingNextAt - now);
+        if (ratingPumpTimer.unref) ratingPumpTimer.unref();
+      }
+      return;
+    }
+    const sid = ratingQueue.shift();
+    if (ratingInflight.has(sid)) continue;
+    ratingNextAt = now + RATING_GAP_MS;
+    ratingInflight.add(sid);
+    ratingActive++;
+    Ssr.score(sid).then((s) => {
+      const score = s && s.score ? String(s.score) : '';
+      const map = ratingLoad();
+      map.set(sid, { score, at: Date.now() });
+      while (map.size > 5000) map.delete(map.keys().next().value);
+      ratingSave();
+    }).catch(() => {}).finally(() => {
+      ratingActive--;
+      ratingInflight.delete(sid);
+      ratingPump();
+    });
+  }
+}
+
+/** 给列表行补评分：缓存命中直接填；没命中丢后台去官网拉（不阻塞本次响应）。 */
+function fillRatings(rows) {
+  if (!Array.isArray(rows)) return rows;
+  const map = ratingLoad();
+  rows.forEach((r) => {
+    if (!r || r.rating || !r.series_id) return;
+    const sid = String(r.series_id);
+    const hit = map.get(sid);
+    if (hit) { if (hit.score) r.rating = hit.score; return; }
+    if (!ratingInflight.has(sid)) ratingQueue.push(sid);
+  });
+  ratingPump();
+  return rows;
+}
 
 /* ---------------- 通用转换 ---------------- */
 
@@ -51,6 +146,37 @@ function splitScoreTag(tags) {
   const score = String(arr[i]).trim().replace(/分$/, '');
   arr.splice(i, 1);
   return { score, tags: arr };
+}
+
+/**
+ * 解析 getSeriesBatch 的 series.rows：
+ *   kind=4  评分（「9.4分」）→ rating
+ *   kind=43 季号（「第1季」）→ tags 第一位
+ *   kind=3  分类标签（爱情 / 都市爱情…）→ tags 其余
+ *   kind=33/48 演员/角色 → 丢弃（详情页另有 celebrities 字段）
+ * 没有 kind=3/43 的旧数据退回「去掉评分/演员行后的全部文本」。
+ */
+function splitBatchRows(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  let rating = '';
+  const arr = [];
+  for (const r of list) {
+    if (!r || !r.text) continue;
+    const t = String(r.text).trim();
+    if (!t) continue;
+    if (r.kind === 4) { if (!rating) rating = t.replace(/分\s*$/, ''); continue; }
+    if (r.kind === 43 || r.kind === 3) arr.push(t);
+  }
+  if (!arr.length) {
+    for (const r of list) {
+      if (!r || !r.text) continue;
+      if (r.kind === 4 || r.kind === 33 || r.kind === 48) continue;
+      const t = String(r.text).trim();
+      if (t) arr.push(t);
+    }
+  }
+  const sp = splitScoreTag(arr);
+  return { rating: rating || sp.score, tags: sp.tags.slice(0, 8) };
 }
 
 /** SDK SeriesSummary -> 前端卡片 series 对象。 */
@@ -148,7 +274,7 @@ async function searchItems(query, limit, filters, fast) {
   // openhongguo PR #26 之后，搜索的剧集卡片自带 cover_url（series_cover），
   // 只有个别条目缺封面时才值得再走一次 getSeriesBatch 批量补齐（那步要 6~9 秒）。
   const needFill = raw.some((s) => !String((s && (s.cover_url || s.cover)) || ''));
-  const items = needFill ? await enrichByBatch(raw) : raw.map((s) => toSeries(s));
+  const items = needFill ? await enrichByBatch(raw) : fillRatings(raw.map((s) => toSeries(s)));
   // 搜索结果会混入话题/UGC 条目（无 series_id、补不到封面），它们不可播放，
   // 直接过滤，否则前端会出现一整片空白封面的卡片。
   return items.filter((x) => x && x.series_id && x.cover);
@@ -172,17 +298,23 @@ async function enrichByBatch(raw) {
       if (!id) return;
       const row = toSeries(s);
       const detailRows = Array.isArray(s.rows) ? s.rows : [];
-      row.tags = detailRows.filter((r) => r && r.text).map((r) => String(r.text)).slice(0, 8);
+      // getSeriesBatch 的 rows 混着多种 kind：4=评分「9.4分」、43=季号「第1季」、3=分类、
+      // 33/48=演员/角色。之前把全部 text 塞进 tags，导致卡片副标题出现「9.4分 · 9.4分 / 第1季」
+      // 这种评分重复、分类被挤掉的文案。这里和详情页 detail() 对齐：评分拆成 rating，
+      // tags 只保留 季号 + 分类（季号在前，与榜单条目一致）。
+      const batch = splitBatchRows(detailRows);
+      row.tags = batch.tags;
+      if (!row.rating && batch.rating) row.rating = batch.rating;
       // 热度/播放量：SDK getSeriesBatch 带 heat 与 play_count，前端据此显示与排序
       row.heat = Number(s.heat || (d && d.heat) || 0);
       row.play_cnt = Number(s.play_count || (d && d.play_count) || 0);
       row.hot = formatHeat(row.heat);
       byId.set(id, row);
     });
-    return list.map((s) => {
+    return fillRatings(list.map((s) => {
       const id = String(s && (s.id || s.series_id) || '');
       return byId.get(id) || toSeries(s);
-    });
+    }));
   } catch (e) {
     return list.map((s) => toSeries(s));
   }
@@ -203,7 +335,7 @@ async function fillHeat(rows) {
   const list = (Array.isArray(rows) ? rows : []).filter(Boolean);
   if (!list.length) return [];
   const enriched = await enrichByBatch(list.map((r) => ({ id: r.id || r.series_id || '' })));
-  return list.map((r, i) => {
+  return fillRatings(list.map((r, i) => {
     const e = enriched[i];
     if (!e || !e.heat) return r;
     // 榜单原始条目本身**没有 tags**（只有 rank/title/cover/score/position），
@@ -214,13 +346,13 @@ async function fillHeat(rows) {
     return Object.assign({}, r, {
       cover: r.cover || e.cover,
       tags,
-      rating: r.rating || rating,
+      rating: r.rating || rating || e.rating,
       abstract: r.abstract || e.abstract,
       heat: e.heat,
       play_cnt: e.play_cnt || Number(r.play_cnt || 0),
       hot: e.hot,
     });
-  });
+  }));
 }
 
 /** 非官方榜单的列表按热度降序；热度相同保持上游原顺序（稳定排序）。 */
@@ -335,14 +467,14 @@ async function discover(limit) {
   let items;
   if (firstScreen) {
     // 首屏：直接用原始数据成形，不等补详情
-    items = sortByHeat(raw.map((s) => toSeries(s)).filter(Boolean));
+    items = fillRatings(sortByHeat(raw.map((s) => toSeries(s)).filter(Boolean)));
   } else {
     try {
       items = sortByHeat(await enrichByBatch(raw));
     } catch (e) {
       // 补详情失败：退回原始数据，卡片照常显示，只是没有热度角标
       Log.warn('书城推荐补详情失败（已降级为原始数据）：' + (e && e.message ? e.message : e));
-      items = raw.map((s) => toSeries(s)).filter(Boolean);
+      items = fillRatings(raw.map((s) => toSeries(s)).filter(Boolean));
     }
   }
   return { count: items.length, items, has_more: items.length >= cap, next_offset: items.length };

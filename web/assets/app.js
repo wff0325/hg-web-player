@@ -286,6 +286,11 @@
 
   /* ---------------- 卡片 ---------------- */
   function normalize(item) {
+    // tags 里可能混着评分项（旧缓存/旧接口的「9.5分」）：一律拆到 rating 并从 tags 移除，
+    // 否则卡片副标题会变成「9.4分 · 9.4分 / 第1季」，分类标签反而被挤掉。
+    const rawTags = Array.isArray(item.tags) ? item.tags : (item.category || []);
+    const isScoreTag = (t) => /^\d{1,2}(\.\d)?分$/.test(String(t || '').trim());
+    const scoreTag = rawTags.find(isScoreTag) || '';
     return {
       id: String(item.series_id || item.seriesId || item.id || ''),
       title: item.title || item.series_name || '未命名',
@@ -294,13 +299,11 @@
       score: item.score || '',
       // 官网真实评分（「9.5」）。后端从 SDK tags 里的「9.5分」拎出来的；
       // 旧接口没有这个字段时退回本地 tags 里找一次，保证缓存里的老数据也能显示。
-      rating: item.rating || (Array.isArray(item.tags)
-        ? ((item.tags.find((t) => /^\d{1,2}(\.\d)?分$/.test(String(t || '').trim())) || '').replace(/分$/, ''))
-        : ''),
+      rating: item.rating || String(scoreTag).trim().replace(/分$/, ''),
       hot: item.hot || '',
       heat: Number(item.heat || 0),
       play: item.play_cnt || item.views || 0,
-      tags: item.tags || item.category || [],
+      tags: rawTags.filter((t) => !isScoreTag(t)),
       intro: item.abstract || item.intro || item.description || '',
       rank: item.rank || 0,
       // 官方角标（新剧/预告）、榜单升降、平台推荐行
