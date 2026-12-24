@@ -262,13 +262,16 @@
       headers: opts.body ? { 'Content-Type': 'application/json' } : {},
       body: opts.body ? JSON.stringify(opts.body) : undefined,
     } : undefined;
-    let res = await fetch(url, init);
+    // 必须带超时：上游偶尔会卡住（SDK 自身重试最长可到几十秒），
+    // 没有超时的话 fetch 一直挂着，首页骨架/列表 loading 就永远不结束。
+    const ms = Number(opts.timeout) > 0 ? Number(opts.timeout) : 20000;
+    let res = await fetchWithTimeout(url, init, ms);
     if (res.status === 401) {
       // 密钥被轮换过：拉一次最新密钥再重试
       if (await refreshClientConfig(true)) {
         qs.set('api_key', KEY);
         if (SHARE) qs.set('sharecode', SHARE);
-        res = await fetch(`${API}${path}?${qs.toString()}`, init);
+        res = await fetchWithTimeout(`${API}${path}?${qs.toString()}`, init, ms);
       }
     }
     const text = await res.text();
@@ -404,8 +407,10 @@
   function renderBanner(host, cards, bgOnly) {
     clearInterval(bannerTimer);
     if (!host) return;
+    // 只要进入了渲染流程，骨架就必须退场：哪怕榜单为空（接口失败/上游抖动），
+    // 也不能把骨架永远挂在页面上（之前空列表直接 return，骨架就一直卡着）。
+    dropBootSkeleton();
     if (!cards.length) { host.innerHTML = ''; return; }
-    dropBootSkeleton();   // 第一份真实内容到了，首屏骨架可以退场
     document.body.classList.add('hero-bg-view');
     // 分类页只铺背景图，不要文案/标签/立即观看/指示点（bgOnly）
     if (bgOnly) document.body.classList.add('hero-bg-only');
@@ -513,32 +518,73 @@
 
   /* 首页增强区：Banner（热播榜前 6）+ 真人剧 / 漫剧 / AI短剧 三条横滑轨道。
      下方不再追加「今日上新」「书城推荐」这类额外词条轨道。 */
+  let homeFeedTries = 0;   // 首页首屏连续空结果的次数（用于自动重试）
+  function homeFeedEmpty(gen) {
+    // 一份数据都没拿到：给出可点的重试，而不是把骨架永远挂在那里
+    homeSections.innerHTML = '';
+    const box = el('div', 'home-empty');
+    box.innerHTML = '<p>内容加载失败，请检查网络后重试</p><button class="btn primary">重试</button>';
+    const btn = box.querySelector('button');
+    if (btn) btn.addEventListener('click', () => {
+      if (gen !== homeFeedGen) return;
+      homeSections.innerHTML = '';
+      renderHomeFeed(gen);
+    });
+    homeSections.appendChild(box);
+  }
   async function renderHomeFeed(gen) {
     if (!homeHero || !homeSections) return;
+    // 服务端注入的首屏数据（index.html 里的 window.__BOOT_HOME__）：
+    // 有就直接用，不用等 4 个接口往返——这是首屏最快的一条路。
+    // 用完立即清掉，之后切 tab 回来会正常走接口拉最新数据。
+    const boot = window.__BOOT_HOME__;
+    window.__BOOT_HOME__ = null;
+    let rank = null, real = null, comic = null, ai = null;
     try {
-      // 三条分区轨道用筛选面板自带的「最高热度」排序（sort=hot_score），
-      // 与分类 tab 默认口径一致，显示的是全类别热度最高的剧。
-      const hotSel = JSON.stringify({ sort: ['hot_score'] });
-      const [rank, real, comic, ai] = await Promise.all([
-        api('/rank', { board: 'ranklist_hot_play_sc', limit: 6 }).catch(() => null),
-        api('/catalog', { channel: 'real', page: 1, limit: 10, selections: hotSel }).catch(() => null),
-        api('/catalog', { channel: 'comic', page: 1, limit: 10, selections: hotSel }).catch(() => null),
-        api('/catalog', { channel: 'ai', page: 1, limit: 10, selections: hotSel }).catch(() => null),
-      ]);
-      if (gen !== homeFeedGen) return;   // 期间切走了视图
-      renderBanner(homeHero, toCards(rank && rank.items, 'all'));
-      homeSections.innerHTML = '';
-      [
-        ['真人剧', 'real', real, 'human'],
-        ['漫剧', 'comic', comic, 'comic_series_rank'],
-        ['AI短剧', 'ai', ai, 'ai_playlet'],
-      ].forEach(([name, arg, data, content]) => {
-        const row = renderRow(name, arg, toCards(data && data.items, content).slice(0, 10));
-        if (row) homeSections.appendChild(row);
-      });
+      if (boot) {
+        rank = boot.rank; real = boot.real; comic = boot.comic; ai = boot.ai;
+      } else {
+        // 三条分区轨道用筛选面板自带的「最高热度」排序（sort=hot_score），
+        // 与分类 tab 默认口径一致，显示的是全类别热度最高的剧。
+        const hotSel = JSON.stringify({ sort: ['hot_score'] });
+        [rank, real, comic, ai] = await Promise.all([
+          api('/rank', { board: 'ranklist_hot_play_sc', limit: 6 }, { timeout: 12000 }).catch(() => null),
+          api('/catalog', { channel: 'real', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
+          api('/catalog', { channel: 'comic', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
+          api('/catalog', { channel: 'ai', page: 1, limit: 10, selections: hotSel }, { timeout: 12000 }).catch(() => null),
+        ]);
+      }
     } catch (e) {
-      // 首页增强失败静默降级，主榜单仍可正常浏览
-      dropBootSkeleton();   // 骨架不能永远挂着，失败也要让位
+      // 单个接口失败已 catch 成 null，只有意外异常才到这里：按「没拿到数据」处理
+    }
+    if (gen !== homeFeedGen) return;   // 期间切走了视图
+    const banner = toCards(rank && rank.items, 'all');
+    renderBanner(homeHero, banner);
+    homeSections.innerHTML = '';
+    let rows = 0;
+    [
+      ['真人剧', 'real', real, 'human'],
+      ['漫剧', 'comic', comic, 'comic_series_rank'],
+      ['AI短剧', 'ai', ai, 'ai_playlet'],
+    ].forEach(([name, arg, data, content]) => {
+      const row = renderRow(name, arg, toCards(data && data.items, content).slice(0, 10));
+      if (row) { homeSections.appendChild(row); rows += 1; }
+    });
+    // 这次渲染结束，骨架无论如何都退场（之前只在 Banner 有数据时才撤，
+    // 榜单为空/接口全失败时骨架会永远挂在页面上，页面看起来像卡死）。
+    dropBootSkeleton();
+    if (!banner.length && !rows) {
+      // 服务刚重启（更新后自动重启）/上游抖动时很常见：自动重试两次，再失败才给提示
+      if (homeFeedTries < 2) {
+        homeFeedTries += 1;
+        const wait = 1200 * homeFeedTries;
+        setTimeout(() => { if (gen === homeFeedGen) renderHomeFeed(gen); }, wait);
+      } else {
+        homeFeedTries = 0;
+        homeFeedEmpty(gen);
+      }
+    } else {
+      homeFeedTries = 0;
     }
   }
 
@@ -844,7 +890,10 @@
         home.done = true;
       }
     } finally {
-      if (gen === homeGen) home.loading = false;
+      if (gen === homeGen) {
+        home.loading = false;
+        dropBootSkeleton();   // 分类页首屏请求结束（成功或失败），骨架都不该再留着
+      }
     }
     maybeFill();
   }
@@ -5142,7 +5191,10 @@
     bindDiagDialog();
     startVersionWatch();
     bootTheme();
-    await refreshClientConfig(true);
+    // 不等 /client-config：先用 config.js 里的密钥把首屏画出来，
+    // 密钥轮换时 api() 收到 401 会自动 refreshClientConfig 再重试。
+    // 以前这里 await，等于在首屏渲染前多串一个网络往返。
+    refreshClientConfig(true).catch(() => {});
     // 启动时拉一次云端进度（开启了同步才拉），合并后「继续观看」直接读最新进度
     if (syncCode()) {
       syncPull().then((n) => {

@@ -65,6 +65,40 @@ function webVersion(webDir) {
   return ver;
 }
 
+/** 首屏启动数据：把首页 4 个接口的结果内联进 index.html，客户端拿到 HTML 就能直接
+ *  渲染首屏，不用再等 4 个接口往返（借鉴参考项目的预渲染思路）。
+ *  缓存热时 2~5ms；冷启动最多等 150ms，等不到就返回 ''（客户端照旧走接口，不拖慢 HTML）。
+ *  结果按内容缓存 5 秒，避免每个请求都重复拼一遍；同一时刻多个首屏请求只跑一份 homeBoot。 */
+let bootHeadCache = { at: 0, html: '' };
+let bootInflight = null;
+function escAttr(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
+function bootHeadHtml() {
+  const now = Date.now();
+  if (bootHeadCache.html && now - bootHeadCache.at < 5000) return Promise.resolve(bootHeadCache.html);
+  if (bootInflight) return bootInflight;
+  bootInflight = (async () => {
+    try {
+      const timeout = new Promise((resolve) => setTimeout(() => resolve(null), 150));
+      const data = await Promise.race([OhgData.homeBoot().catch(() => null), timeout]);
+      if (!data) return '';
+      const json = JSON.stringify(data).replace(/</g, '\\u003c');
+      const first = data.rank && data.rank.items && data.rank.items[0];
+      const cover = first && first.cover ? String(first.cover) : '';
+      const pre = cover
+        ? `<link rel="preload" as="image" href="${escAttr(cover)}" fetchpriority="high">`
+        : '';
+      const html = pre + `<script>window.__BOOT_HOME__=${json};</script>`;
+      bootHeadCache = { at: now, html };
+      return html;
+    } catch (e) {
+      return '';
+    }
+  })().finally(() => { bootInflight = null; });
+  return bootInflight;
+}
+
 /** 触发空闲清理的桶数量阈值：HG_RATE_BUCKETS_MAX，默认 4096。 */
 const RATE_BUCKETS_MAX = Config.num('runtime.rate_buckets_max', 4096);
 
@@ -327,8 +361,11 @@ class Server {
       // 静态资源优先：前端页面与 JS/CSS 不参与 API 鉴权
       if (method === 'GET' && Res.isStaticPath(pathname)) {
         // rawUrl 带 query：静态资源要按「URL 里有没有内容哈希」决定缓存策略
+        // 首页额外注入首屏数据（__BOOT_HOME__）和首图 preload，客户端拿到 HTML 直接渲染
+        const isIndex = pathname === '/' || pathname === '/ui' || pathname === '/ui/';
+        const extraHead = isIndex ? await bootHeadHtml() : '';
         await Res.serveStatic(req, res, pathname, this.webDir,
-          webVersion(this.webDir), displayVersion(this.webDir), rawUrl);
+          webVersion(this.webDir), displayVersion(this.webDir), rawUrl, extraHead);
         return;
       }
 
@@ -1454,9 +1491,11 @@ class Server {
       }
     }
 
-    // GET 兜底：静态资源 / 404
+    // GET 兜底：静态资源 / 404（SPA 回退也会落到 index.html，同样注入首屏数据）
     if (method === 'GET') {
-      await Res.serveStatic(req, res, pathname, this.webDir, webVersion(this.webDir), displayVersion(this.webDir));
+      const extraHead = await bootHeadHtml();
+      await Res.serveStatic(req, res, pathname, this.webDir,
+        webVersion(this.webDir), displayVersion(this.webDir), '', extraHead);
       return;
     }
     Res.fail(req, res, 404, 'not found');

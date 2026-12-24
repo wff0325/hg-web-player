@@ -1013,6 +1013,28 @@ async function warmHome() {
   return ok;
 }
 
+/**
+ * 首屏启动数据（服务端注入 index.html 用）。
+ * 参数与 web/assets/app.js 的 renderHomeFeed 完全一致（同一个缓存 key），
+ * 缓存热时 2~5ms 返回；冷启动时由调用方超时放弃，客户端照旧走接口。
+ */
+async function homeBoot() {
+  const sel = { sort: ['hot_score'] };
+  const [rankR, real, comic, ai] = await Promise.all([
+    rank('ranklist_hot_play_sc', 6, 0, '', ''),
+    catalog('real', 1, 10, sel),
+    catalog('comic', 1, 10, sel),
+    catalog('ai', 1, 10, sel),
+  ]);
+  if (!rankR || !real || !comic || !ai) return null;
+  return {
+    rank: { items: rankR.items },
+    real: { items: real.items },
+    comic: { items: comic.items },
+    ai: { items: ai.items },
+  };
+}
+
 module.exports = {
   toSeries, toEpisode,
   search, suggest, hotSearch, searchCues, discover, newReleases, upcoming,
@@ -1020,5 +1042,5 @@ module.exports = {
   rank, rankMeta, rankGroups, rankRows, ranking,
   filterPanel, shortFilter, catalog, categories, categoryLanding,
   person, personWorks, celebrities,
-  warmHome,
+  warmHome, homeBoot,
 };

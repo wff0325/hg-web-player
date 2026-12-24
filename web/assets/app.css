@@ -465,6 +465,10 @@ body.hero-bg-view .rank-chip.on { background: var(--accent); color: #fff; }
   .boot-hrow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .boot-hcard:nth-child(4) { display: none; }
 }
+/* 首页首屏一份数据都没拿到时的重试提示（替代一直挂着的骨架） */
+.home-empty { text-align: center; padding: 48px 16px 32px; color: var(--muted); font-size: 14px; }
+.home-empty p { margin: 0 0 14px; }
+.home-empty .btn { padding: 8px 22px; }
 
 /* ---------- 页面容器 ---------- */
 .page { position: fixed; inset: 0; z-index: 60; background: var(--bg); overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 40px; }

@@ -1,4 +1,4 @@
 {
-  "version": "v2.7.2",
-  "note": "修复热播榜/系列剧下面的子榜标签点击后要等接口返回才切换选中态的问题：原来点击只调 reloadRank()，选中态（.rank-chip 的 on 类）要等接口返回、renderRankBar 重新渲染后才更新，点了像没反应。现在点击后立刻切换选中态（并跳过重复点击当前已选中的榜单），数据回来后再按结果重渲染。本地实测：热播榜点「推荐榜」后 0ms 内选中态已切过去，3.5s 后数据回来仍保持一致。"
+  "version": "v2.7.3",
+  "note": "恢复加载提速的缓存方案（之前 v2.6.59 做过、回退到 2.6.55 时丢了）。①SDK 缓存 stale-while-revalidate：TTL 过了（榜单/分类 3 分钟）先返回旧值，同时后台静默刷新（STALE_MAX 30 分钟），不再等上游 1.5~4s；顺带修了 cacheBytes 体积计数只增不减导致缓存退化到只剩 1 条的问题（过期删除扣体积、cacheClear/重建 client 清零）。②服务端把首页 4 个接口的结果内联进 index.html（window.__BOOT_HOME__）+ 首图 preload，客户端拿到 HTML 直接画首页，不用再等 4 个接口往返；缓存热时 2~5ms，冷启动最多等 150ms 就放弃注入（客户端照旧走接口）。③ETag 跟着注入内容变（htmlSalt），避免浏览器拿旧 ETag 命中 304 用旧页面。④boot() 不再 await /client-config（密钥轮换时 api() 收到 401 会自动刷新重试）。⑤api() 加超时（默认 20s，首页首屏 12s）；骨架退场更稳：renderBanner 进入渲染即撤骨架、renderHomeFeed 每次渲染结束必撤、失败自动重试两次再给重试按钮、分类页 loadHome 结束也撤。本地实测：首页 DCL 40ms、0 个 /rank /catalog 请求、3 个分区 30 张卡、首屏数据 rank6/real10/comic10/ai10，index 2~10ms。"
 }
