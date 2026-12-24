@@ -10,9 +10,22 @@
 const Danmaku = require('./danmaku');
 
 const CACHE_TTL = 10 * 60 * 1000;   // 热评分钟级不变，缓存 10 分钟
+const CACHE_MAX = 200;              // 条数上限：过期项不清理会随看过的剧无限增长
 const MAX_ITEMS = 12;
 const cache = new Map();
 const pending = new Map();
+
+/** 写入缓存：先清掉已过期的，再按条数上限从最旧的开始淘汰。 */
+function cachePut(key, entry) {
+  cache.set(key, entry);
+  const now = Date.now();
+  if (cache.size > CACHE_MAX) {
+    for (const [k, v] of cache) {
+      if (!v || v.expires <= now) cache.delete(k);
+    }
+    while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+  }
+}
 
 function asText(v) { return v === null || v === undefined ? '' : String(v); }
 
@@ -69,14 +82,14 @@ async function fetchHotComments(options) {
       const result = { success: true, source: 'official', series_id: seriesId,
         episode_id: vid, items, total: items.length,
         notice: items.length ? '' : '暂无热评' };
-      cache.set(key, { result, expires: Date.now() + CACHE_TTL });
+      cachePut(key, { result, expires: Date.now() + CACHE_TTL });
       return result;
     } catch (e) {
       const msg = e && e.message ? e.message : '热评暂不可用';
       // 失败结果短 TTL，避免每次刷新都打上游
       const result = { success: false, source: 'official', series_id: seriesId,
         episode_id: vid, items: [], total: 0, error: msg, notice: msg };
-      cache.set(key, { result, expires: Date.now() + 15000 });
+      cachePut(key, { result, expires: Date.now() + 15000 });
       return result;
     } finally {
       pending.delete(key);

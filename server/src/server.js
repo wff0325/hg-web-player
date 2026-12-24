@@ -47,11 +47,45 @@ function eventLoopStats() {
 }
 function memStats() {
   const m = process.memoryUsage();
+  let heapLimit = 0;
+  try { heapLimit = require('v8').getHeapStatistics().heap_size_limit || 0; } catch (e) { /* 忽略 */ }
   return {
     rss_mb: Math.round(m.rss / 1048576),
     heap_used_mb: Math.round(m.heapUsed / 1048576),
     heap_total_mb: Math.round(m.heapTotal / 1048576),
+    heap_limit_mb: Math.round(heapLimit / 1048576),
+    // 堆占用百分比：接近 100% 会触发频繁 GC 甚至 OOM，是内存监控的核心指标
+    heap_used_pct: heapLimit > 0 ? Math.round((m.heapUsed / heapLimit) * 1000) / 10 : 0,
+    // external/arrayBuffers：Buffer 等堆外内存。视频代理/图片缓存/解密都在这里，
+    // 只看 heapUsed 会漏掉大头。
+    external_mb: Math.round((m.external || 0) / 1048576),
+    array_buffers_mb: Math.round((m.arrayBuffers || 0) / 1048576),
   };
+}
+
+/** 内存守卫：每分钟看一眼堆占用，偏高时先丢可重建缓存，极高时再丢 SDK 缓存。
+ *  阈值参考：heap_used_pct >= 85% 清理图片/压缩/ETag 缓存；>= 95% 再清 SDK 内存缓存
+ *  （下次请求会重新拉上游，代价大，所以只作最后手段）。 */
+let memGuardTimer = null;
+function startMemoryGuard() {
+  if (memGuardTimer !== null) return;
+  memGuardTimer = setInterval(() => {
+    try {
+      const m = memStats();
+      const warnMb = Config.num('runtime.mem_warn_mb', 700);
+      // 两个信号：堆占 V8 上限的比例，以及 RSS 绝对值（Buffer 等堆外内存不算在 heap 里）
+      if (m.heap_used_pct < 85 && m.rss_mb < warnMb) return;
+      Log.warn('内存偏高：heap ' + m.heap_used_mb + '/' + m.heap_limit_mb + 'MB ('
+        + m.heap_used_pct + '%) rss ' + m.rss_mb + 'MB external ' + m.external_mb + 'MB，清理可重建缓存');
+      try { imgCache.clear(); } catch (e) { /* 忽略 */ }
+      try { Res.trimCaches(); } catch (e) { /* 忽略 */ }
+      if (m.heap_used_pct >= 95 || m.rss_mb >= warnMb * 2) {
+        try { Ohg.cacheClear(); } catch (e) { /* 忽略 */ }
+        Log.warn('内存持续偏高，已清空 SDK 缓存（下次请求重新拉取）');
+      }
+    } catch (e) { /* 守卫自身异常不影响服务 */ }
+  }, 60000);
+  if (memGuardTimer.unref) memGuardTimer.unref();
 }
 
 const KeyStore = require('./core/keystore');
@@ -326,6 +360,7 @@ class Server {
     return new Promise((resolve, reject) => {
       this.httpServer.once('error', reject);
       this.scheduleKeyRotation();
+      startMemoryGuard();
       this.httpServer.listen(port, host, () => {
         Log.info('红果短剧 Web API  http://' + host + ':' + port);
         Log.info('前端页面        http://' + host + ':' + port + '/ui');

@@ -359,15 +359,28 @@ async function streamFile(req, res, file, vid, filename) {
 /** 把文件 [start, end] 字节区间写入响应流。 */
 function pipeRange(res, file, start, end) {
   const rs = fs.createReadStream(file, { start, end });
+  const kill = () => { try { rs.destroy(); } catch (e) { /* ignore */ } };
   rs.on('error', () => {
+    kill();
     try { res.destroy(); } catch (e) { /* ignore */ }
   });
+  // 客户端提前断开（拖动进度条、切集、关页面）时必须销毁读流释放文件句柄：
+  // pipe 遇到目标关闭只会 unpipe，读流停在 paused 状态仍占着 fd 直到 GC。
+  res.on('close', kill);
   rs.pipe(res);
+}
+
+/** 内存吃紧时释放可重建的缓存（图片/压缩/ETag 缓存会自己重新生成）。 */
+function trimCaches() {
+  const n = gzCache.size;
+  gzCache.clear();
+  ETAG_CACHE.clear();
+  return n;
 }
 
 module.exports = {
   send, json, headers, fail,
-  isStaticPath, serveStatic, streamFile,
+  isStaticPath, serveStatic, streamFile, trimCaches,
   // 以下为内部工具，导出便于自检/复用
   MIME, FAVICON_SVG, extOf, normalizePosix,
 };

@@ -82,7 +82,10 @@ function ratingPump() {
     ratingActive++;
     Ssr.score(sid).then((s) => {
       const score = s && s.score ? String(s.score) : '';
-      ratingLoad().set(sid, { score, at: Date.now() });
+      const map = ratingLoad();
+      map.set(sid, { score, at: Date.now() });
+      // 上限 5000 条：看过的剧越多这个表越大（只在进程内 + 落盘），超过就丢最旧的
+      while (map.size > 5000) map.delete(map.keys().next().value);
       ratingSave();
     }).catch(() => {}).finally(() => {
       ratingActive--;

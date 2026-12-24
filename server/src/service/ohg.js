@@ -220,7 +220,7 @@ let cacheBytes = 0;
  * - 恢复时按磁盘保存时间重新计算 TTL：过期的直接丢弃。
  * - 磁盘 TTL 与内存 TTL 独立，用 runtime.sdk_disk_cache_ttl_hours 可调（默认 6h）。
  */
-const DISK_FLUSH_MS = 1000;
+const DISK_FLUSH_MS = 2000;   // 落盘节流 2 秒：缓存文件 10MB+，每次 flush 都要整包 stringify
 let diskDirty = false;
 let diskTimer = null;
 let diskLoaded = false;
@@ -260,8 +260,10 @@ function diskLoad() {
   }
 }
 
+let diskWriting = false;
 function diskFlush() {
   diskTimer = null;
+  if (diskWriting) { scheduleDiskFlush(); return; }   // 上一次还在写，稍后再刷
   if (!diskDirty || diskTtlMs() <= 0) { diskDirty = false; return; }
   diskDirty = false;
   try {
@@ -283,13 +285,25 @@ function diskFlush() {
       from++;
     }
     const kept = entries.slice(from).map((e) => ({ k: e.k, t: e.t, v: e.v }));
-    fs.mkdirSync(path.dirname(DISK_CACHE), { recursive: true });
     const tmp = DISK_CACHE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ saved_at: now, entries: kept }));
-    fs.renameSync(tmp, DISK_CACHE);
-    diskEntries = kept.length;
-    diskSaveCount++;
+    const json = JSON.stringify({ saved_at: now, entries: kept });
+    // 异步写盘：缓存文件 10MB+，同步写会卡住事件循环；写入期间有新数据就再排一次。
+    diskWriting = true;
+    fs.mkdir(path.dirname(DISK_CACHE), { recursive: true }, (mkErr) => {
+      if (mkErr) { diskWriting = false; Log.warn('SDK 磁盘缓存落盘失败（忽略）：' + mkErr.message); return; }
+      fs.writeFile(tmp, json, (wErr) => {
+        if (wErr) { diskWriting = false; Log.warn('SDK 磁盘缓存落盘失败（忽略）：' + wErr.message); return; }
+        fs.rename(tmp, DISK_CACHE, (rErr) => {
+          diskWriting = false;
+          if (rErr) { Log.warn('SDK 磁盘缓存落盘失败（忽略）：' + rErr.message); return; }
+          diskEntries = kept.length;
+          diskSaveCount++;
+          if (diskDirty) scheduleDiskFlush();
+        });
+      });
+    });
   } catch (e) {
+    diskWriting = false;
     Log.warn('SDK 磁盘缓存落盘失败（忽略）：' + (e && e.message ? e.message : e));
   }
 }
