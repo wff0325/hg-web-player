@@ -175,6 +175,22 @@ main { padding: 0 12px; }
 .hcard .badge.promo { left: auto; right: 6px; background: linear-gradient(135deg,#7f5bff,#c341ff); }
 /* 官方角标：新剧/预告放左下（不与左上名次、右上热度、右下集数打架） */
 .card .badge.tag { left: 8px; top: auto; bottom: 8px; background: linear-gradient(135deg,#0aa8a7,#0d7fd6); }
+/* 分类/榜单网格的名次角标：样式同首页轨道（1 金、2 银、3 铜、4 起透明底白字），
+   高度对齐右上角热度角标——两者都从 top 8px 起、都是 21px 高，左右对称。 */
+.card .badge.no {
+  left: 8px; top: 8px;
+  height: 21px; min-width: 21px; padding: 0 7px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 8px;
+  background: transparent; color: #fff;
+  backdrop-filter: none; -webkit-backdrop-filter: none;
+  font-size: 11px; font-weight: 800; line-height: 1;
+  letter-spacing: 0; font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 4px rgba(0,0,0,.75);
+}
+.card .badge.no.rank-1 { background: linear-gradient(135deg, #ffb84d, #ff8a1f); color: #fff; text-shadow: none; }
+.card .badge.no.rank-2 { background: linear-gradient(135deg, #c9d0dc, #9aa3b2); color: #fff; text-shadow: none; }
+.card .badge.no.rank-3 { background: linear-gradient(135deg, #e0a070, #b97742); color: #fff; text-shadow: none; }
 /* 平台推荐行：服务端插入的推广位，替掉热度角标 */
 .card .badge.promo { left: auto; right: 8px; background: linear-gradient(135deg,#7f5bff,#c341ff); }
 .card .ep-tag {

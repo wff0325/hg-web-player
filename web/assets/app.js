@@ -341,9 +341,14 @@
       d.rating ? `${esc(d.rating)}分` : '',
       tags.slice(0, 2).join(' / '),
     ].filter(Boolean).join(' · ');
+    // 分类/榜单网格的名次角标（1 金、2 银、3 铜、4 起透明底白字），
+    // 和首页轨道同一套样式；由调用方传 rankNo（列表里的第几位）。
+    const rankNo = (opts && opts.rankNo) || 0;
+    const rankCls = rankNo >= 1 && rankNo <= 3 ? ` rank-${rankNo}` : '';
     node.innerHTML = `
       <div class="thumb">
         ${d.cover ? `<img loading="lazy" src="${d.cover}" alt="">` : ''}
+        ${rankNo ? `<span class="badge no${rankCls}">${rankNo}</span>` : ''}
         ${badges(d, opts)}
         ${d.tag ? `<span class="badge tag">${esc(d.tag)}</span>` : ''}
         ${d.eps ? `<span class="ep-tag">${d.eps} 集</span>` : ''}
@@ -817,7 +822,8 @@
         // 按同一类别推热度最高的剧（用户要求：看漫剧推漫剧、看真人剧推真人剧）。
         // 注意：card(it) 内部会重新 normalize，不能直接往 d 上挂字段，必须走映射。
         rememberCategory(d.id, (VIEW_RANK[home.view] || {}).content || 'all');
-        const node = card(it, { hideRank: true });   // 首页列表不显示 TOP 角标
+        // 名次角标用列表里的实际位次（跨页累加，不是每页从 1 重数）
+        const node = card(it, { hideRank: true, rankNo: home.items.length });
         node._card = d;                        // 题材筛选时按 tags 过滤用
         grid.appendChild(node);
         added += 1;
