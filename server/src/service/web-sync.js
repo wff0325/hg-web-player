@@ -139,48 +139,12 @@ function destOf(root, rel) {
   return dest;
 }
 
-/**
- * 全量同步（前端 + 后端）。
- * @param {string} webDir 本地 web 目录绝对路径（其父目录视为项目根）
- * @returns {Promise<{ok, files, deleted, bytes, sha, restart}>}
- */
-async function sync(webDir) {
-  const webRoot = path.resolve(webDir);
-  const root = path.dirname(webRoot);          // 项目根
-  const sha = await latestSha();
-  const listed = await listTree(sha);
-
-  const rels = [];
-  // 跳过日志默认静默：每次更新都会跳过 apk / config.js / 说明文档等固定几项，
-  // 打出来像在「下载安装包」，用户会误以为更新在拉 APK。设 HG_SYNC_DEBUG=1 才看。
-  const dbg = Log.env('HG_SYNC_DEBUG', null) !== null;
-  for (const f of listed) {
-    if (isSkipped(f)) {
-      if (dbg) Log.info('web-sync 跳过安装包 ' + f);
-      continue;
-    }
-    const s = safeRel(f);
-    if (s === null) {
-      if (dbg) Log.info('web-sync 跳过 ' + f);
-      continue;
-    }
-    rels.push(s);
-  }
-  if (rels.length === 0) throw new Error('仓库里没有可同步的文件');
-
-  // 阶段一：全部下载到内存校验（sha 固定，不怕缓存）
-  const pending = [];
-  let total = 0;
-  for (const rel of rels) {
-    const buf = await rawFile(sha, rel);
-    if (buf.length < 2) throw new Error('拉取 ' + rel + ' 内容过短，疑似空响应');
-    total += buf.length;
-    pending.push({ rel, buf });
-  }
-
+/** 把待写入的文件原子落盘、删掉仓库里已不存在的旧文件，返回同步结果。 */
+function applyPending(root, webRoot, pending, rels, sha) {
   // 阶段二：原子落盘（前端和后端按路径各自归位）
   const written = [];
   let backendChanged = false;
+  let total = 0;
   for (const p of pending) {
     const dest = destOf(root, p.rel);
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -188,6 +152,7 @@ async function sync(webDir) {
     fs.writeFileSync(tmp, p.buf);
     fs.renameSync(tmp, dest);
     written.push(p.rel);
+    total += p.buf.length;
     // 后端目录（server/src/...）或 vendored SDK（vendor/...，含 wasm）有更新 → 需重启进程才生效
     if (p.rel.startsWith('server/src/') || p.rel.startsWith('vendor/')) backendChanged = true;
   }
@@ -209,7 +174,133 @@ async function sync(webDir) {
   }
   writePrev(root, rels);
 
-  return { ok: true, files: written, deleted, bytes: total, sha, restart: backendChanged };
+  return { ok: true, files: written, deleted, bytes: total, sha: sha || '', restart: backendChanged };
 }
 
-module.exports = { sync, safeRel, isSkipped, DENY, latestSha, listTree };
+/** 过滤仓库文件列表：跳过安装包、路径不安全的、保护名单里的。 */
+function filterRels(listed) {
+  const rels = [];
+  // 跳过日志默认静默：每次更新都会跳过 apk / config.js / 说明文档等固定几项，
+  // 打出来像在「下载安装包」，用户会误以为更新在拉 APK。设 HG_SYNC_DEBUG=1 才看。
+  const dbg = Log.env('HG_SYNC_DEBUG', null) !== null;
+  for (const f of listed) {
+    if (isSkipped(f)) {
+      if (dbg) Log.info('web-sync 跳过安装包 ' + f);
+      continue;
+    }
+    const s = safeRel(f);
+    if (s === null) {
+      if (dbg) Log.info('web-sync 跳过 ' + f);
+      continue;
+    }
+    rels.push(s);
+  }
+  return rels;
+}
+
+/** 方式一：GitHub API 列树 + raw 按 sha 拉文件（需要 API 配额，未登录 60 次/小时/IP）。 */
+async function syncViaApi(root, webRoot) {
+  const sha = await latestSha();
+  const listed = await listTree(sha);
+  const rels = filterRels(listed);
+  if (rels.length === 0) throw new Error('仓库里没有可同步的文件');
+
+  // 阶段一：全部下载到内存校验（sha 固定，不怕缓存）
+  const pending = [];
+  for (const rel of rels) {
+    const buf = await rawFile(sha, rel);
+    if (buf.length < 2) throw new Error('拉取 ' + rel + ' 内容过短，疑似空响应');
+    pending.push({ rel, buf });
+  }
+  return applyPending(root, webRoot, pending, rels, sha);
+}
+
+/**
+ * 解析 .tar（POSIX ustar / GNU）为 { 路径: Buffer }，去掉源码包的顶层目录前缀。
+ * 只处理常规文件；目录 / pax 头 / 长文件名头按需跳过或解析。
+ */
+function untar(buf) {
+  const out = {};
+  let off = 0;
+  let longName = '';
+  let paxPath = '';
+  while (off + 512 <= buf.length) {
+    if (buf[off] === 0) break;   // 全零块 = 归档结束
+    const hdr = buf.subarray(off, off + 512);
+    const cstr = (start, len) => {
+      const seg = hdr.subarray(start, start + len);
+      const z = seg.indexOf(0);
+      return seg.toString('utf8', 0, z < 0 ? len : z);
+    };
+    const name = cstr(0, 100);
+    const sizeStr = cstr(124, 12).replace(/[^0-7]/g, '');
+    const size = sizeStr === '' ? 0 : parseInt(sizeStr, 8);
+    const type = String.fromCharCode(hdr[156] || 48);
+    const prefix = hdr.subarray(257, 263).toString('latin1') === 'ustar' ? cstr(345, 155) : '';
+    const dataStart = off + 512;
+    const dataEnd = dataStart + size;
+    const next = off + 512 + Math.ceil(size / 512) * 512;
+    if (!Number.isFinite(size) || dataEnd > buf.length) break;
+
+    if (type === 'L') {                     // GNU 长文件名
+      longName = buf.toString('utf8', dataStart, dataEnd).replace(/\0+$/, '');
+    } else if (type === 'x') {              // pax 扩展头（取 path）
+      const rec = buf.toString('utf8', dataStart, dataEnd);
+      const m = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(rec);
+      if (m) paxPath = m[1];
+    } else if (type === '0' || type === '\0') {
+      const rawName = paxPath || longName || (prefix ? prefix + '/' + name : name);
+      longName = ''; paxPath = '';
+      const rel = rawName.replace(/^[^/]+\//, '');   // 去掉 <repo>-<branch>/ 顶层目录
+      if (rel) out[rel] = Buffer.from(buf.subarray(dataStart, dataEnd));
+    } else {
+      longName = ''; paxPath = '';
+    }
+    off = next;
+  }
+  return out;
+}
+
+/**
+ * 方式二（备用）：下载 codeload 源码包（tar.gz）一次拿全仓文件。
+ * 不走 api.github.com，不受「未登录 60 次/小时/IP」的限流影响——
+ * 线上就是被这个 403 卡住更新失败的。只在 API 方式失败时使用。
+ */
+async function syncViaTarball(root, webRoot) {
+  const url = 'https://codeload.github.com/' + OWNER_REPO() + '/tar.gz/refs/heads/'
+    + encodeURIComponent(BRANCH());
+  const res = await Http.send({ url, method: 'GET', timeoutMs: 120000,
+    headers: { 'User-Agent': 'hg-web-sync', Accept: '*/*' } });
+  if (res.status !== 200) throw new Error('取源码包 HTTP ' + res.status + '：' + res.text().slice(0, 120));
+  const zlib = require('zlib');
+  const tar = zlib.gunzipSync(res.body);
+  const files = untar(tar);
+  const rels = filterRels(Object.keys(files));
+  if (rels.length === 0) throw new Error('源码包里没有可同步的文件');
+  const pending = [];
+  for (const rel of rels) {
+    const buf = files[rel];
+    if (!buf || buf.length < 2) continue;
+    pending.push({ rel, buf });
+  }
+  return applyPending(root, webRoot, pending, rels, '');
+}
+
+/**
+ * 全量同步（前端 + 后端）。
+ * 优先走 GitHub API；被限流（403/429）或其他失败时自动改用 codeload 源码包。
+ * @param {string} webDir 本地 web 目录绝对路径（其父目录视为项目根）
+ * @returns {Promise<{ok, files, deleted, bytes, sha, restart}>}
+ */
+async function sync(webDir) {
+  const webRoot = path.resolve(webDir);
+  const root = path.dirname(webRoot);          // 项目根
+  try {
+    return await syncViaApi(root, webRoot);
+  } catch (e) {
+    Log.warn('web-sync：GitHub API 方式失败（' + (e && e.message ? e.message : e) + '），改用源码包方式同步');
+    return syncViaTarball(root, webRoot);
+  }
+}
+
+module.exports = { sync, safeRel, isSkipped, DENY, latestSha, listTree, untar };

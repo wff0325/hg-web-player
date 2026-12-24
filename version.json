@@ -1,4 +1,4 @@
 {
-  "version": "v2.7.0",
-  "note": "修复评分重复与评分缺失。①评分重复：后端 getSeriesBatch 的 rows 混着评分(kind=4)、季号(kind=43)、分类(kind=3)、演员/角色(kind=33/48)，enrichByBatch 之前把全部 text 塞进 tags，导致分类频道卡片副标题出现「全 84 集 · 9.4分 · 9.4分 / 第1季」——评分重复、真正的分类（爱情等）被挤出前两位；现在新增 splitBatchRows 与详情页 detail() 对齐：评分拆到 rating，tags 只保留「第N季 + 分类标签」，演员/角色不再进 tags。fillHeat 合并时保留 batch 拆出的 rating（r.rating || rating || e.rating），榜单卡片评分不丢；前端 normalize 兜底：tags 里的「9.x分」统一拆进 rating 并从 tags 移除，旧缓存数据也不会再重复显示评分。②评分缺失：SDK 的 tags/详情行里只有一部分剧带「X.X分」（如「谁让这个文盲修仙的第八季」没有），现在从官网 SSR 详情页 seriesSocialInfo.rating 补齐（Ssr.score）：命中落盘缓存（server/config/ohg-ratings.json，24 小时有效）直接填；没命中丢后台队列去拉（并发 2、每次间隔 250ms，避免占满出站链路），拉回来写缓存，下一次请求就带上了，不阻塞列表响应。覆盖所有列表出口：enrichByBatch（分类/筛选/推荐/演员作品/上新）、fillHeat（榜单）、searchItems、discover。本地验证：真人剧频道卡片副标题为「全 84 集 · 9.4分 · 第1季 / 爱情」，首页轮播「全 1000 集 · 8297万热度 · 9.1 分」，tags 不再含「9.4分」与「角色·…」；清空评分缓存后首屏先返回、约 6 秒内后台补回评分并落盘。"
+  "version": "v2.7.1",
+  "note": "修复「检查更新」报 403 导致更新失败。根因：web-sync 走 GitHub REST API（api.github.com）取最新 commit 和 tree，未登录的 API 限额是 60 次/小时/IP，服务端之前多次更新+重试把配额用完了，之后一律 403（「取 commit HTTP 403」）。修复：web-sync 新增备用通道——API 方式失败（403/429 等）时自动改走 codeload 源码包（https://codeload.github.com/<repo>/tar.gz/refs/heads/<branch>），一次请求拿到全仓文件（自带 tar 解析，去掉顶层目录、只取常规文件），完全不占 API 配额；落盘/删除旧文件/需要重启的判定与 API 方式完全一致。本地实测源码包 4MB、解出 215 个文件、版本号正确。"
 }
