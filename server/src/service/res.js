@@ -112,10 +112,13 @@ function fileSig(file, st) {
   return file + '|' + st.mtimeMs + '|' + st.size;
 }
 
-/** 读文件并附加 ETag / gzip / 缓存策略后发送。静态资源统一走这里。 */
-async function sendStaticFile(req, res, file, ext, data, rawUrl) {
+/** 读文件并附加 ETag / gzip / 缓存策略后发送。静态资源统一走这里。
+ *  salt 是「内容之外还会影响响应体」的东西（index.html 注入的版本号）：
+ *  必须并进 ETag 缓存 key，否则 app.js 改了、index.html 文件本身没动时，
+ *  缓存里还是旧 ETag，浏览器带 If-None-Match 拿到 304，继续用旧页面旧版本号。 */
+async function sendStaticFile(req, res, file, ext, data, rawUrl, salt) {
   const st = await fsp.stat(file);
-  const sig = fileSig(file, st);
+  const sig = fileSig(file, st) + (salt ? '|' + salt : '');
 
   const baseTag = (() => {
     let t = ETAG_CACHE.get(sig);
@@ -210,7 +213,8 @@ async function serveStatic(req, res, pathname, webDir, version, displayVer, rawU
     let data = await fsp.readFile(file);
     const ext = extOf(path.basename(file));
     if (ext === '.html') data = injectVersion(data);
-    await sendStaticFile(req, res, file, ext, data, rawUrl || rel);
+    await sendStaticFile(req, res, file, ext, data, rawUrl || rel,
+      ext === '.html' ? version : '');
   } catch (e) {
     // SPA 回退：无扩展名的路径一律回落到 index.html
     if (extOf(path.basename(file)) === '') {
@@ -218,7 +222,7 @@ async function serveStatic(req, res, pathname, webDir, version, displayVer, rawU
         const idx = path.join(root, 'index.html');
         let data = await fsp.readFile(idx);
         data = injectVersion(data);
-        await sendStaticFile(req, res, idx, '.html', data, rawUrl || rel);
+        await sendStaticFile(req, res, idx, '.html', data, rawUrl || rel, version);
         return;
       } catch (e2) {
         // 落到 404

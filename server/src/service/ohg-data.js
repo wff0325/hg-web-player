@@ -40,19 +40,37 @@ function cover(url) {
   return 'https://p6-novel.byteimg.com/' + path + '/' + m[1] + '~tplv-shrink:640:0.image';
 }
 
+/** SDK 的 tags 里混着「9.5分」这样的评分项，把它单独拎出来。
+ *  榜单/列表接口本身没有 score 字段，但几乎每部剧的 tags 第一条就是评分；
+ *  拎出来后卡片可以直接显示「⭐ 9.5」，不必为每张卡再打一次官网详情。
+ *  返回 { score, tags }，tags 里去掉评分项，避免详情页分类 chip 里出现「9.5分」。 */
+function splitScoreTag(tags) {
+  const arr = Array.isArray(tags) ? tags.slice() : [];
+  const i = arr.findIndex((t) => /^\d{1,2}(\.\d)?分$/.test(String(t || '').trim()));
+  if (i < 0) return { score: '', tags: arr };
+  const score = String(arr[i]).trim().replace(/分$/, '');
+  arr.splice(i, 1);
+  return { score, tags: arr };
+}
+
 /** SDK SeriesSummary -> 前端卡片 series 对象。 */
 function toSeries(s) {
   if (!s) return null;
+  const { score: rating, tags } = splitScoreTag(
+    Array.isArray(s.tags) ? s.tags : (s.category ? [s.category] : []));
   return {
     series_id: String(s.id || s.series_id || ''),
     title: String(s.title || ''),
     episode_cnt: Number(s.episode_count || s.episode_cnt || 0),
+    // score 是榜单自带的成品文案（「8378万热度」「994万推荐」），
+    // rating 才是官网的真实评分（「9.5」），两者含义不同，不能共用一个字段。
     score: '',
+    rating,
     play_cnt: Number(s.play_count || 0),
     hot: '',
     copyright: '',
     cover: cover(s.cover_url),
-    tags: Array.isArray(s.tags) ? s.tags.slice() : (s.category ? [s.category] : []),
+    tags,
     abstract: String(s.description || ''),
     vid: '',
     duration: 0,
@@ -188,9 +206,15 @@ async function fillHeat(rows) {
   return list.map((r, i) => {
     const e = enriched[i];
     if (!e || !e.heat) return r;
+    // 榜单原始条目本身**没有 tags**（只有 rank/title/cover/score/position），
+    // tags 是这一步从 enrichByBatch 补进来的，「9.5分」这样的评分就藏在里面。
+    // 所以拆评分必须放在合并之后——放在 toSeries 里时 tags 还是 undefined。
+    const { score: rating, tags } = splitScoreTag(
+      (Array.isArray(r.tags) && r.tags.length) ? r.tags : e.tags);
     return Object.assign({}, r, {
       cover: r.cover || e.cover,
-      tags: (Array.isArray(r.tags) && r.tags.length) ? r.tags : e.tags,
+      tags,
+      rating: r.rating || rating,
       abstract: r.abstract || e.abstract,
       heat: e.heat,
       play_cnt: e.play_cnt || Number(r.play_cnt || 0),
@@ -739,7 +763,7 @@ async function catalog(channel, pageNum, perPage, selections) {
   if (size <= 18) {
     const r = await Ohg.shortFilter(q);
     const finalItems = withRank(await orderItems(r.items || [], sel), 0);
-    const names = { real: '真人剧', comic: 'AI漫剧', ai: 'AI短剧' };
+    const names = { real: '真人剧', comic: '漫剧', ai: 'AI短剧' };
     return { channel: ch, name: names[ch] || ch, page, total_pages: 999,
       has_more: r.has_more === true, items: finalItems.slice(0, size) };
   }
@@ -762,7 +786,7 @@ async function catalog(channel, pageNum, perPage, selections) {
     if (catalogCursors.size >= 500) catalogCursors.clear();
     catalogCursors.set(keyPrefix + (page + 1), r.cursor);
   }
-  const names = { real: '真人剧', comic: 'AI漫剧', ai: 'AI短剧' };
+  const names = { real: '真人剧', comic: '漫剧', ai: 'AI短剧' };
   return { channel: ch, name: names[ch] || ch, page, total_pages: 999,
     has_more: r.has_more === true, items: finalItems };
 }

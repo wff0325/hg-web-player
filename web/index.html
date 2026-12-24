@@ -53,7 +53,7 @@
 <nav class="tabs" id="tabs">
   <button class="tab active" data-view="home" data-arg="index">首页</button>
   <button class="tab" data-view="home" data-arg="real">真人剧</button>
-  <button class="tab" data-view="home" data-arg="comic">AI漫剧</button>
+  <button class="tab" data-view="home" data-arg="comic">漫剧</button>
   <button class="tab" data-view="home" data-arg="ai">AI短剧</button>
   <button class="tab" data-view="home" data-arg="hot">热播榜</button>
   <button class="tab" data-view="home" data-arg="series">系列剧</button>
@@ -61,6 +61,26 @@
 </nav>
 
 <main id="app">
+  <!-- 首屏骨架：直接写在 HTML 里，app.js 还没下载完时先画出页面结构，
+       避免「白屏 → 内容突然出现」。app.js 的 resetHome() 第一件事就是清掉它。
+       静态骨架不带任何交互，JS 未就绪时点击无响应是预期行为。 -->
+  <div id="bootSkel" aria-hidden="true">
+    <div class="boot-hero"></div>
+    <div class="boot-row">
+      <div class="boot-sec-title"></div>
+      <div class="boot-hrow">
+        <div class="boot-hcard"></div><div class="boot-hcard"></div>
+        <div class="boot-hcard"></div><div class="boot-hcard"></div>
+      </div>
+    </div>
+    <div class="boot-row">
+      <div class="boot-sec-title"></div>
+      <div class="boot-hrow">
+        <div class="boot-hcard"></div><div class="boot-hcard"></div>
+        <div class="boot-hcard"></div><div class="boot-hcard"></div>
+      </div>
+    </div>
+  </div>
   <div id="homeHero"></div>
   <div id="rankBar" class="rank-bar" hidden></div>
   <div id="homeSections"></div>

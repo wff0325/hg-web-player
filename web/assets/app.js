@@ -292,6 +292,11 @@
       cover: item.cover || item.series_cover || '',
       eps: Number(item.episode_cnt || item.episodeCount || 0),
       score: item.score || '',
+      // 官网真实评分（「9.5」）。后端从 SDK tags 里的「9.5分」拎出来的；
+      // 旧接口没有这个字段时退回本地 tags 里找一次，保证缓存里的老数据也能显示。
+      rating: item.rating || (Array.isArray(item.tags)
+        ? ((item.tags.find((t) => /^\d{1,2}(\.\d)?分$/.test(String(t || '').trim())) || '').replace(/分$/, ''))
+        : ''),
       hot: item.hot || '',
       heat: Number(item.heat || 0),
       play: item.play_cnt || item.views || 0,
@@ -311,8 +316,10 @@
      score 是榜单自己的推荐值（如「994万推荐」），hot 是红果热度值，两者都保留。 */
   function badges(d, opts) {
     const hideRank = !!(opts && opts.hideRank);
+    const hideHeat = !!(opts && opts.hideHeat);
     let s = '';
     if (d.rank && !hideRank) s += `<span class="badge rank">TOP ${d.rank}</span>`;
+    if (hideHeat) return s;   // 首页横滑轨道：名次数字已占左上角，热度角标让位
     if (d.promoted) s += `<span class="badge promo">平台推荐</span>`;
     else if (d.hot) s += `<span class="badge heat">🔥 ${esc(d.hot)}</span>`;
     else if (d.score) s += `<span class="badge heat">${esc(d.score)}</span>`;
@@ -326,9 +333,14 @@
     if (opts && opts.rank) d.rank = opts.rank;
     const node = el('div', 'card');
     const tags = Array.isArray(d.tags) ? d.tags : [];
-    // 榜单 score 是「xx万推荐」而非评分，文案跟随上游，不再硬加「评分」前缀
-    const sub = [d.eps ? `全 ${d.eps} 集` : '', tags.slice(0, 2).join(' / '),
-      d.score ? esc(d.score) : ''].filter(Boolean).join(' · ');
+    // 一行紧凑文案：全 84 集 · 9.4分 · 第1季 / 现代言情
+    // 不再拼 score（「8378万热度」）——封面右上角的热度角标已经显示了，
+    // 副标题里再写一遍只会把一行撑爆。
+    const sub = [
+      d.eps ? `全 ${d.eps} 集` : '',
+      d.rating ? `${esc(d.rating)}分` : '',
+      tags.slice(0, 2).join(' / '),
+    ].filter(Boolean).join(' · ');
     node.innerHTML = `
       <div class="thumb">
         ${d.cover ? `<img loading="lazy" src="${d.cover}" alt="">` : ''}
@@ -390,6 +402,7 @@
     clearInterval(bannerTimer);
     if (!host) return;
     if (!cards.length) { host.innerHTML = ''; return; }
+    dropBootSkeleton();   // 第一份真实内容到了，首屏骨架可以退场
     document.body.classList.add('hero-bg-view');
     // 分类页只铺背景图，不要文案/标签/立即观看/指示点（bgOnly）
     if (bgOnly) document.body.classList.add('hero-bg-only');
@@ -399,7 +412,7 @@
     const bg = el('div', 'home-hero-bg');
     bg.innerHTML = cards.map((d, i) => `
       <div class="hero-slide${i === 0 ? ' on' : ''}" data-i="${i}">
-        ${d.cover ? `<img loading="${i === 0 ? 'eager' : 'lazy'}" src="${esc(d.cover)}" alt="">` : ''}
+        ${d.cover ? `<img loading="${i === 0 ? 'eager' : 'lazy'}"${i === 0 ? ' fetchpriority="high"' : ''} src="${esc(d.cover)}" alt="">` : ''}
       </div>`).join('');
     box.appendChild(bg);
     box.appendChild(el('div', 'hero-scrim'));
@@ -432,8 +445,16 @@
         dots.forEach((x, i) => x.classList.toggle('on', i === idx));
         chip.textContent = idx === 0 ? '重磅推荐' : '热播';
         title.textContent = d.title;
-        meta.textContent = (d.eps ? '全 ' + d.eps + ' 集' : '')
-          + (d.score ? (d.eps ? ' · ' : '') + esc(d.score) + ' 分' : '');
+        // 上游的 score 已经是成品文案（「8297万热度」「994万推荐」），
+        // 只有纯数字才补「分」，否则会拼成「8297万热度 分」。
+        // 另外 textContent 不走 HTML 解析，这里不能 esc（会把 & 变成 &amp;）。
+        const scoreTxt = d.score ? String(d.score).replace(/<[^>]*>/g, '') : '';
+        const scoreFull = scoreTxt && /^[\d.]+$/.test(scoreTxt) ? scoreTxt + ' 分' : scoreTxt;
+        // 顺序：全 N 集 · 热度 · 评分。评分紧跟在热度后面，
+        // 两条数字型信息挨在一起，读起来是一组。
+        const parts = [d.eps ? '全 ' + d.eps + ' 集' : '', scoreFull,
+          d.rating ? d.rating + ' 分' : ''].filter(Boolean);
+        meta.textContent = parts.join(' · ');
       }
     };
     go(0);
@@ -450,11 +471,16 @@
     bannerTimer = setInterval(() => { if (!paused && player.hidden) go(idx + 1); }, 5000);
   }
 
+  /* 首页横滑轨道卡片：左上角只放名次数字（1/2/3…），不放评分。
+     评分只在详情页和榜单网格里出现，首页轨道保持干净。 */
   function hcard(d, opts) {
     const c = el('div', 'hcard');
+    const rankNo = (opts && opts.rankNo) || 0;
+    const rankCls = rankNo >= 1 && rankNo <= 3 ? ` rank-${rankNo}` : '';
     c.innerHTML = `
       <div class="thumb">
         ${d.cover ? `<img loading="lazy" src="${esc(d.cover)}" alt="">` : ''}
+        ${rankNo ? `<span class="badge no${rankCls}">${rankNo}</span>` : ''}
         ${badges(d, opts)}
         ${d.tag ? `<span class="badge tag">${esc(d.tag)}</span>` : ''}
         ${d.eps ? `<span class="ep-tag">${d.eps} 集</span>` : ''}
@@ -472,8 +498,9 @@
     title.innerHTML = `<h2>${esc(name)}</h2>`
       + (hideMore ? '' : `<span class="more" data-arg="${esc(arg)}">查看更多</span>`);
     const row = el('div', 'hrow');
-    // 首页横滑轨道：用户要求不显示 TOP1/TOP2 名次角标
-    cards.forEach((d) => row.appendChild(hcard(d, { hideRank: true })));
+    // 左上角显示名次数字 1/2/3…；hideRank 关掉 badges() 里的「TOP N」角标，
+    // 否则两个角标会叠在同一个位置。
+    cards.forEach((d, i) => row.appendChild(hcard(d, { rankNo: i + 1, hideRank: true })));
     const more = title.querySelector('.more');
     if (more) more.addEventListener('click', () => switchTab(arg));
     sec.appendChild(title);
@@ -481,32 +508,8 @@
     return sec;
   }
 
-  function fmtDay(s) {
-    const t = String(s || '');
-    if (t.length !== 8) return t;
-    const d = new Date();
-    const today = String(d.getFullYear()) + String(d.getMonth() + 1).padStart(2, '0')
-      + String(d.getDate()).padStart(2, '0');
-    const md = t.slice(4, 6) + '/' + t.slice(6, 8);
-    return t === today ? '今天' : (md);
-  }
-
-  async function pickNewReleaseDay(date, row) {
-    try {
-      const nr = await api('/sdk/new-releases', { date });
-      const hrow = row.querySelector('.hrow');
-      if (hrow) {
-        hrow.innerHTML = '';
-        toCards((nr && nr.items || []).map((x) => x.series || x)).slice(0, 10)
-          .forEach((d) => hrow.appendChild(hcard(d, { hideRank: true })));
-      }
-      row.querySelectorAll('.date-chip').forEach((b) =>
-        b.classList.toggle('on', b.dataset.date === String(nr.date || date)));
-    } catch (e) { /* 切换失败保留原列表 */ }
-  }
-
-  /* 首页增强区：Banner（热播榜前 6）+ 真人剧 / AI漫剧 / AI短剧 三条横滑轨道。
-     与主榜单 grid 并行渲染，失败也不影响下方列表。 */
+  /* 首页增强区：Banner（热播榜前 6）+ 真人剧 / 漫剧 / AI短剧 三条横滑轨道。
+     下方不再追加「今日上新」「书城推荐」这类额外词条轨道。 */
   async function renderHomeFeed(gen) {
     if (!homeHero || !homeSections) return;
     try {
@@ -524,40 +527,15 @@
       homeSections.innerHTML = '';
       [
         ['真人剧', 'real', real, 'human'],
-        ['AI漫剧', 'comic', comic, 'comic_series_rank'],
+        ['漫剧', 'comic', comic, 'comic_series_rank'],
         ['AI短剧', 'ai', ai, 'ai_playlet'],
       ].forEach(([name, arg, data, content]) => {
         const row = renderRow(name, arg, toCards(data && data.items, content).slice(0, 10));
         if (row) homeSections.appendChild(row);
       });
-      // 今日上新：openhongguo SDK newReleases（第四条轨道，带 7 天日期切换）
-      api('/sdk/new-releases', {}).then((nr) => {
-        if (gen !== homeFeedGen) return;
-        const cards = toCards((nr && nr.items || []).map((x) => x.series || x)).slice(0, 10);
-        const row = renderRow('今日上新', 'hot', cards, true);
-        if (!row) return;
-        const dates = Array.isArray(nr && nr.dates) ? nr.dates : [];
-        if (dates.length > 1) {
-          const picker = el('div', 'date-chips');
-          dates.slice(-7).forEach((dt) => {
-            const b = el('button', 'date-chip' + (String(dt) === String(nr.date) ? ' on' : ''), fmtDay(dt));
-            b.dataset.date = String(dt);
-            b.addEventListener('click', () => pickNewReleaseDay(String(dt), row));
-            picker.appendChild(b);
-          });
-          const title = row.querySelector('.sec-title');
-          if (title) title.appendChild(picker);
-        }
-        homeSections.appendChild(row);
-      }).catch(() => {});
-      // 书城推荐：openhongguo SDK discover（推荐频道），不阻塞上面四条轨道
-      api('/sdk/discover', { limit: 12 }).then((d) => {
-        if (gen !== homeFeedGen) return;
-        const row = renderRow('书城推荐', 'hot', toCards(d && d.items).slice(0, 10), true);
-        if (row) homeSections.appendChild(row);
-      }).catch(() => {});
     } catch (e) {
       // 首页增强失败静默降级，主榜单仍可正常浏览
+      dropBootSkeleton();   // 骨架不能永远挂着，失败也要让位
     }
   }
 
@@ -737,7 +715,16 @@
   }
 
   let homeGen = 0;
+  /* 首屏骨架（写死在 index.html 的 #bootSkel）只在 JS 就绪前顶住第一屏，
+     第一次渲染任何视图时清掉；之后所有内容都由 JS 生成。 */
+  function dropBootSkeleton() {
+    const s = $('bootSkel');
+    if (s && s.parentNode) s.parentNode.removeChild(s);
+  }
   function resetHome(view) {
+    // 注意：这里**不**清首屏骨架。骨架要一直顶到第一份真实内容画上去为止
+    // （见 renderBanner / loadHome / renderMine 里的 dropBootSkeleton），
+    // 否则 boot() 等 /client-config 的那几百毫秒里页面会先空一下再出内容。
     // 每次切视图都换一代，丢弃上一代还在飞行的请求结果，
     // 否则重复 reset 会让第二次请求又从 offset=0 开始，拿回重复数据后误判「到底了」
     homeGen += 1;
@@ -780,7 +767,7 @@
       let items = [];
       let more = false;
       let rankResult = null;
-      // 热播榜/系列剧 tab 走官方榜单接口；真人剧/AI漫剧/AI短剧走筛选流，
+      // 热播榜/系列剧 tab 走官方榜单接口；真人剧/漫剧/AI短剧走筛选流，
       // 默认 selections 里带 sort=hot_score（筛选面板「全部推荐→最高热度」），
       // 这本来就是官方的按热度排序，不必自己映射榜单 ID。
       const isRankTab = home.view === 'hot' || home.view === 'series';
@@ -835,6 +822,7 @@
         grid.appendChild(node);
         added += 1;
       });
+      if (added > 0) dropBootSkeleton();   // 有真实卡片了，骨架退场
 
       home.page += 1;
       if (added === 0 || !more || home.items.length >= 600) home.done = true;
@@ -964,6 +952,7 @@
   }
 
   function renderMine() {
+    dropBootSkeleton();
     const hist = records.history();
     const fav = records.favs();
     const resv = reservations();

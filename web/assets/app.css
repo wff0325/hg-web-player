@@ -153,6 +153,21 @@ main { padding: 0 12px; }
   color: #fff; backdrop-filter: blur(6px);
 }
 .hcard .badge.rank { left: 6px; background: linear-gradient(135deg, #ff2d55, #ff6b3d); }
+/* 首页轨道名次角标：对齐官网榜单——圆角小方块 + 数字。
+   1 金、2 银、3 铜；第 4 名起透明底白字，靠 text-shadow 保证可读。 */
+.hcard .badge.no {
+  left: 6px; top: 6px;
+  min-width: 18px; height: 18px; padding: 0 5px;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: 5px;
+  background: transparent; color: #fff;
+  font-size: 11px; font-weight: 800; line-height: 1;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 4px rgba(0,0,0,.75);
+}
+.hcard .badge.no.rank-1 { background: linear-gradient(135deg, #ffb84d, #ff8a1f); color: #fff; text-shadow: none; }
+.hcard .badge.no.rank-2 { background: linear-gradient(135deg, #c9d0dc, #9aa3b2); color: #fff; text-shadow: none; }
+.hcard .badge.no.rank-3 { background: linear-gradient(135deg, #e0a070, #b97742); color: #fff; text-shadow: none; }
 /* 热度仍放右上角（与原版一致）：只在手机窄屏适度缩小字号/内边距，
    不再移到底部、也不去掉🔥。桌面和平板保持原样。 */
 .hcard .badge.heat { left: auto; right: 6px; background: linear-gradient(135deg, #ff7a18, #ff3d3d); }
@@ -332,6 +347,12 @@ body.hero-bg-only .hero-scrim {
   margin-top: 6px; font-size: 12.5px; font-weight: 600; line-height: 1.3;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
+/* 横滑卡副标题（官网评分「9.4分」）：只有有评分时才渲染，
+   但**始终占一行高度**——否则同一排里有没有评分的卡片会高低不齐。 */
+.hcard .sub {
+  min-height: 15px; margin-top: 2px; font-size: 11px; line-height: 15px; color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 
 /* ---------- 题材筛选 chips ---------- */
 .topic-bar {
@@ -416,6 +437,34 @@ body.hero-bg-view .rank-chip.on { background: var(--accent); color: #fff; }
 
 .skeleton { border-radius: var(--radius); background: linear-gradient(100deg, var(--skel-a) 30%, var(--skel-b) 50%, var(--skel-a) 70%); background-size: 200% 100%; animation: shine 1.2s infinite; aspect-ratio: 3/4; }
 @keyframes shine { to { background-position: -200% 0; } }
+
+/* 首屏骨架：写死在 index.html 里，app.js 下载执行期间顶住第一屏，
+   形状对齐首页的「分区标题 + 横滑卡片」两行，切换时不跳版。
+   resetHome() 清掉它，之后所有内容都由 JS 渲染。 */
+#bootSkel { padding-bottom: 4px; }
+/* 高度对齐首页真实 Banner（.hero-banner 272px），JS 接手时不发生跳版 */
+.boot-hero {
+  height: 272px; border-radius: var(--radius); margin-bottom: 14px;
+  background: linear-gradient(100deg, var(--skel-a) 30%, var(--skel-b) 50%, var(--skel-a) 70%);
+  background-size: 200% 100%; animation: shine 1.2s infinite;
+}
+.boot-row { margin-bottom: 18px; }
+.boot-sec-title {
+  width: 84px; height: 18px; border-radius: 6px; margin-bottom: 10px;
+  background: var(--skel-a);
+}
+.boot-hrow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.boot-hcard {
+  aspect-ratio: 3 / 4; border-radius: var(--radius);
+  background: linear-gradient(100deg, var(--skel-a) 30%, var(--skel-b) 50%, var(--skel-a) 70%);
+  background-size: 200% 100%; animation: shine 1.2s infinite;
+}
+/* 手机上一行只放 3 张，和真实横滑轨道「一屏露出约 3 张半」的观感一致；
+   第 4 张藏掉，避免 4 张排成 3 列后多出一张孤零零的卡片。 */
+@media (max-width: 519px) {
+  .boot-hrow { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .boot-hcard:nth-child(4) { display: none; }
+}
 
 /* ---------- 页面容器 ---------- */
 .page { position: fixed; inset: 0; z-index: 60; background: var(--bg); overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 40px; }
