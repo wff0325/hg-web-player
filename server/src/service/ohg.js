@@ -303,15 +303,21 @@ function cacheKey(m, args) {
   try { return m + ':' + JSON.stringify(args); } catch (e) { return m + ':' + String(args); }
 }
 
+/** 过期后还能兜底多久（stale-while-revalidate）：
+ *  TTL 过了但没老到这个上限的旧值照常先返回，同时后台刷新。
+ *  上游一次 1.5~4s，TTL 一过就干等，就是「过一会儿再打开首页要转半天」的根因。 */
+const STALE_MAX = 30 * 60e3;
+
+/** 取缓存。返回 { value, stale }：value 为 undefined 表示没有可用值。 */
 function cacheGet(key, ttl) {
   if (!diskLoaded) diskLoad();
   const hit = cache.get(key);
-  if (hit !== null && hit !== undefined && Date.now() - hit.at < ttl) {
-    cacheHits++;
-    return hit.value;
-  }
-  if (hit !== null && hit !== undefined) cache.delete(key); // 过期即清
-  return undefined;
+  if (hit === null || hit === undefined) return { value: undefined, stale: false };
+  const age = Date.now() - hit.at;
+  if (age < ttl) { cacheHits++; return { value: hit.value, stale: false }; }
+  if (age < STALE_MAX) return { value: hit.value, stale: true };   // 过期兜底
+  cache.delete(key);
+  return { value: undefined, stale: false };
 }
 
 function cachePut(key, value) {
@@ -335,6 +341,19 @@ function cachePut(key, value) {
   if (CACHE_TTL[m] && !NO_CACHE.has(m)) scheduleDiskFlush();
 }
 
+/** 后台静默刷新：不 await、失败吞掉，旧值已经先给前端了。 */
+function refreshInBackground(m, args, key) {
+  if (inflight.has(key)) return;
+  cacheMisses++;
+  const task = (async () => {
+    const value = await callSdk(m, args);
+    cachePut(key, value);
+    return value;
+  })();
+  inflight.set(key, task);
+  task.catch(() => {}).finally(() => { inflight.delete(key); });
+}
+
 const api = {};
 for (const m of METHODS) {
   api[m] = async (...args) => {
@@ -343,8 +362,11 @@ for (const m of METHODS) {
       return callSdk(m, args);
     }
     const key = cacheKey(m, args);
-    const hit = cacheGet(key, ttl);
-    if (hit !== undefined) return hit;
+    const got = cacheGet(key, ttl);
+    if (got.value !== undefined) {
+      if (got.stale) refreshInBackground(m, args, key);   // 先给旧值，后台换新
+      return got.value;
+    }
     // 同 key 正在飞行的请求直接复用
     const flying = inflight.get(key);
     if (flying !== undefined) return flying;

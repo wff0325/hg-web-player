@@ -525,16 +525,26 @@
   async function renderHomeFeed(gen) {
     if (!homeHero || !homeSections) return;
     try {
-      // 三条分区轨道用筛选面板自带的「最高热度」排序（sort=hot_score），
-      // 与分类 tab 默认口径一致，显示的是全类别热度最高的剧。
-      const hotSel = JSON.stringify({ sort: ['hot_score'] });
-      const [rank, real, comic, ai, series] = await Promise.all([
-        api('/rank', { board: 'ranklist_hot_play_sc', limit: 6 }).catch(() => null),
-        api('/catalog', { channel: 'real', page: 1, limit: 10, selections: hotSel }).catch(() => null),
-        api('/catalog', { channel: 'comic', page: 1, limit: 10, selections: hotSel }).catch(() => null),
-        api('/catalog', { channel: 'ai', page: 1, limit: 10, selections: hotSel }).catch(() => null),
-        api('/catalog', { channel: 'series', page: 1, limit: 10, selections: hotSel }).catch(() => null),
-      ]);
+      // 服务端注入的首屏数据（index.html 里的 window.__BOOT_HOME__）：
+      // 有就直接用，不用等 5 个接口往返——这是首屏最快的一条路。
+      // 用完立即清掉，之后切 tab 回来会正常走接口拉最新数据。
+      const boot = window.__BOOT_HOME__;
+      window.__BOOT_HOME__ = null;
+      let rank, real, comic, ai, series;
+      if (boot) {
+        rank = boot.rank; real = boot.real; comic = boot.comic; ai = boot.ai; series = boot.series;
+      } else {
+        // 三条分区轨道用筛选面板自带的「最高热度」排序（sort=hot_score），
+        // 与分类 tab 默认口径一致，显示的是全类别热度最高的剧。
+        const hotSel = JSON.stringify({ sort: ['hot_score'] });
+        [rank, real, comic, ai, series] = await Promise.all([
+          api('/rank', { board: 'ranklist_hot_play_sc', limit: 6 }).catch(() => null),
+          api('/catalog', { channel: 'real', page: 1, limit: 10, selections: hotSel }).catch(() => null),
+          api('/catalog', { channel: 'comic', page: 1, limit: 10, selections: hotSel }).catch(() => null),
+          api('/catalog', { channel: 'ai', page: 1, limit: 10, selections: hotSel }).catch(() => null),
+          api('/rank', { board: 'series_album_hot_sc', content: 'series_album', limit: 10 }).catch(() => null),
+        ]);
+      }
       if (gen !== homeFeedGen) return;   // 期间切走了视图
       renderBanner(homeHero, toCards(rank && rank.items, 'all'));
       homeSections.innerHTML = '';
@@ -5183,7 +5193,10 @@
     bindDiagDialog();
     startVersionWatch();
     bootTheme();
-    await refreshClientConfig(true);
+    // 不等 /client-config：先用 config.js 里的密钥把首屏画出来，
+    // 密钥轮换时 api() 收到 401 会自动 refreshClientConfig 再重试。
+    // 以前这里 await，等于在首屏渲染前多串一个网络往返。
+    refreshClientConfig(true).catch(() => {});
     // 启动时拉一次云端进度（开启了同步才拉），合并后「继续观看」直接读最新进度
     if (syncCode()) {
       syncPull().then((n) => {

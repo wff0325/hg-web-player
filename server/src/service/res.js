@@ -180,7 +180,7 @@ async function sendStaticFile(req, res, file, ext, data, rawUrl, salt) {
 }
 
 /** 静态文件服务（含 SPA 回退与目录穿越防护）。 */
-async function serveStatic(req, res, pathname, webDir, version, displayVer, rawUrl) {
+async function serveStatic(req, res, pathname, webDir, version, displayVer, rawUrl, extraHead) {
   if (pathname === '/favicon.ico' || pathname === '/favicon.svg') {
     send(req, res, 200, Buffer.from(FAVICON_SVG, 'utf8'),
       headers('image/svg+xml; charset=utf-8', 'max-age=604800'));
@@ -202,27 +202,35 @@ async function serveStatic(req, res, pathname, webDir, version, displayVer, rawU
   // 首页注入真实版本号：把 ?v=2026xxxx 替换成前端资源的内容哈希。
   // 这样 app.js/app.css 一改，URL 就变，浏览器/CDN 缓存自动失效，
   // 不需要用户手动清缓存。传了 version 才替换，兼容其它调用方。
-  const injectVersion = (buf) => {
-    if (version === null || version === undefined || version === '') return buf;
-    const s = buf.toString('utf8')
-      .replace(/([?&]v=)2026[a-z0-9]+/gi, '$1' + version)
-      .replace(/\{\{APP_VERSION\}\}/g, displayVer || String(version).slice(0, 8));
+  // extraHead：服务端注入的首屏数据/首图 preload（见 server.js bootHeadHtml），
+  // 插到 </head> 前。
+  const injectHtml = (buf) => {
+    let s = buf.toString('utf8');
+    if (version !== null && version !== undefined && version !== '') {
+      s = s.replace(/([?&]v=)2026[a-z0-9]+/gi, '$1' + version)
+        .replace(/\{\{APP_VERSION\}\}/g, displayVer || String(version).slice(0, 8));
+    }
+    if (extraHead) s = s.replace('</head>', extraHead + '\n</head>');
     return Buffer.from(s, 'utf8');
   };
+  // ETag 必须跟着注入内容变：注入的 __BOOT_HOME__ 每次数据不同，
+  // 若 ETag 只按文件版本号算，浏览器会拿旧 ETag 命中 304、一直用旧数据。
+  const htmlSalt = (version || '') + (extraHead
+    ? '|' + crypto.createHash('sha1').update(extraHead).digest('base64').slice(0, 12) : '');
   try {
     let data = await fsp.readFile(file);
     const ext = extOf(path.basename(file));
-    if (ext === '.html') data = injectVersion(data);
+    if (ext === '.html') data = injectHtml(data);
     await sendStaticFile(req, res, file, ext, data, rawUrl || rel,
-      ext === '.html' ? version : '');
+      ext === '.html' ? htmlSalt : '');
   } catch (e) {
     // SPA 回退：无扩展名的路径一律回落到 index.html
     if (extOf(path.basename(file)) === '') {
       try {
         const idx = path.join(root, 'index.html');
         let data = await fsp.readFile(idx);
-        data = injectVersion(data);
-        await sendStaticFile(req, res, idx, '.html', data, rawUrl || rel, version);
+        data = injectHtml(data);
+        await sendStaticFile(req, res, idx, '.html', data, rawUrl || rel, htmlSalt);
         return;
       } catch (e2) {
         // 落到 404
